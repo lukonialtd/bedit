@@ -87,3 +87,13 @@ migration. It is intentionally not a verbatim conversation transcript.
     repository format, and explicit Perl rollback. Defer dynamic discovery, the
     bare-bedit TUI, new commands, format redesign, and broad platform expansion;
     run all prior and new gates, commit one hardening milestone, and do not push.
+
+15. Request a repeat of the first two items from the Stage 8A final report.
+
+16. Approve Stage 8B Linux-only dynamic discovery for `bvi`. Observe the one Vim
+    child through `/proc/<pid>/fd`, conservatively filter runtime/config/plugin,
+    temporary, special, excluded, duplicate, pseudo-filesystem, and repository
+    paths, then feed accepted files into the existing watcher without publishing
+    on discovery. Require test-first filter and real Vim `:e b.txt` coverage,
+    final flush and Perl/Rust interoperability, all prior gates, and a separate
+    commit; defer other editors, macOS/lsof, TUI work, format changes, and push.

@@ -61,9 +61,12 @@ BEDIT_RUST_BIN="$ROOT/target/debug/bedit-rust" "$ROOT/tests/stage4_parity.sh"
 BEDIT_RUST_BIN="$ROOT/target/debug/bedit-rust" "$ROOT/tests/stage5_parity.sh"
 BEDIT_RUST_WRAPPER_DIR="$ROOT/target/debug" "$ROOT/tests/stage6_parity.sh"
 
-# Scope guards: Stage 7 contains neither a TUI nor dynamic descriptor discovery.
-! rg -n 'ratatui|crossterm|/proc/.*/fd|read_dir.*fd' "$ROOT/src" "$ROOT/install_bedit.sh" \
+# The no-TUI cutover boundary remains in force. Stage 8B owns dynamic-discovery
+# scope checks now that Linux bvi discovery is approved.
+if rg -n 'ratatui|crossterm' "$ROOT/src" "$ROOT/install_bedit.sh" \
   "$ROOT/bin/bedit" "$ROOT/bin/bed" "$ROOT/bin/bvi" "$ROOT/bin/bnano" "$ROOT/bin/bpico" "$ROOT/bin/bemacs" \
-  "$ROOT/bin/bedit-perl" "$ROOT/bin/bed-perl" "$ROOT/bin/bvi-perl" "$ROOT/bin/bnano-perl" "$ROOT/bin/bpico-perl" "$ROOT/bin/bemacs-perl" >/dev/null
+  "$ROOT/bin/bedit-perl" "$ROOT/bin/bed-perl" "$ROOT/bin/bvi-perl" "$ROOT/bin/bnano-perl" "$ROOT/bin/bpico-perl" "$ROOT/bin/bemacs-perl" >/dev/null; then
+  fail 'bare-bedit TUI work entered the Stage 7 cutover surface'
+fi
 
 echo '[stage7] cutover complete'

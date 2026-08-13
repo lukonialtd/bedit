@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct WrapperSpec {
     pub wrapper: &'static str,
@@ -34,6 +34,20 @@ struct Track {
     baseline: Vec<u8>,
     observed: Option<Vec<u8>>,
     seen_any: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DiscoveryRejection {
+    Deleted,
+    NotAbsolute,
+    NotRegular,
+    PseudoFilesystem,
+    RepositoryInternal,
+    AlreadyTracked,
+    VimAsset,
+    VimTemporary,
+    Excluded,
+    InvalidPath,
 }
 
 struct TerminalState(Option<libc::termios>);
@@ -102,9 +116,22 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     install_signal_forwarding();
     RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
     let mut child = Command::new(&editor).args(&args).spawn()?;
-    CHILD_PID.store(child.id() as i32, Ordering::SeqCst);
+    let editor_pid = child.id();
+    CHILD_PID.store(editor_pid as i32, Ordering::SeqCst);
     let interval = poll_interval();
+    let discovery_interval =
+        (spec.wrapper == "bvi" && cfg!(target_os = "linux")).then(discovery_interval);
+    let session_interval = discovery_interval.map_or(interval, |value| value.min(interval));
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let vim_roots = vim_roots(&home);
+    let mut last_discovery = Instant::now()
+        .checked_sub(discovery_interval.unwrap_or_default())
+        .unwrap_or_else(Instant::now);
     let status = 'session: loop {
+        if discovery_interval.is_some_and(|value| last_discovery.elapsed() >= value) {
+            let _ = discover_tracks(&store, editor_pid, &home, &vim_roots, &mut tracks);
+            last_discovery = Instant::now();
+        }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) => {}
@@ -115,7 +142,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
                 break 'session Err(error);
             }
         }
-        thread::sleep(interval);
+        thread::sleep(session_interval);
     };
 
     let status = match status {
@@ -312,6 +339,180 @@ fn excluded(store: &Store, path: &Path, leaf: &str) -> bool {
         .any(|pattern| wildcard(pattern, &path.to_string_lossy()) || wildcard(pattern, leaf))
 }
 
+#[cfg(target_os = "linux")]
+fn discover_tracks(
+    store: &Store,
+    editor_pid: u32,
+    home: &Path,
+    vim_roots: &[PathBuf],
+    tracks: &mut Vec<Track>,
+) -> io::Result<()> {
+    let mut tracked: Vec<_> = tracks
+        .iter()
+        .filter_map(|track| fs::canonicalize(&track.path).ok())
+        .collect();
+    for entry in fs::read_dir(format!("/proc/{editor_pid}/fd"))? {
+        let Ok(entry) = entry else { continue };
+        if !discoverable_fd_name(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        let Ok(metadata) = fs::metadata(&target) else {
+            continue;
+        };
+        let Ok(path) = discovery_candidate(store, home, vim_roots, &tracked, &target, &metadata)
+        else {
+            continue;
+        };
+        let Ok(baseline) = fs::read(&path) else {
+            continue;
+        };
+        let Some(leaf) = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        tracked.push(path.clone());
+        tracks.push(Track {
+            path,
+            leaf,
+            observed: Some(baseline.clone()),
+            baseline,
+            seen_any: true,
+        });
+    }
+    Ok(())
+}
+
+fn discoverable_fd_name(name: &str) -> bool {
+    !matches!(name, "0" | "1" | "2")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn discover_tracks(
+    _store: &Store,
+    _editor_pid: u32,
+    _home: &Path,
+    _vim_roots: &[PathBuf],
+    _tracks: &mut Vec<Track>,
+) -> io::Result<()> {
+    Ok(())
+}
+
+fn discovery_candidate(
+    store: &Store,
+    home: &Path,
+    vim_roots: &[PathBuf],
+    tracked: &[PathBuf],
+    fd_target: &Path,
+    metadata: &fs::Metadata,
+) -> Result<PathBuf, DiscoveryRejection> {
+    let target_text = fd_target.to_string_lossy();
+    if target_text.ends_with(" (deleted)") {
+        return Err(DiscoveryRejection::Deleted);
+    }
+    if !fd_target.is_absolute() {
+        return Err(DiscoveryRejection::NotAbsolute);
+    }
+    if !metadata.is_file() {
+        return Err(DiscoveryRejection::NotRegular);
+    }
+    let path = fs::canonicalize(fd_target).map_err(|_| DiscoveryRejection::InvalidPath)?;
+    if ["/proc", "/sys", "/dev", "/run"]
+        .iter()
+        .any(|root| path.starts_with(root))
+    {
+        return Err(DiscoveryRejection::PseudoFilesystem);
+    }
+    let config = store.config();
+    if [
+        &config.root,
+        &config.access,
+        &config.backups,
+        &config.edits,
+        &config.dirs,
+        &config.tags,
+    ]
+    .iter()
+    .filter_map(|root| fs::canonicalize(root).ok())
+    .any(|root| path.starts_with(root))
+    {
+        return Err(DiscoveryRejection::RepositoryInternal);
+    }
+    if tracked.iter().any(|tracked| tracked == &path) {
+        return Err(DiscoveryRejection::AlreadyTracked);
+    }
+    let leaf = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or(DiscoveryRejection::InvalidPath)?;
+    if vim_asset(&path, leaf, home, vim_roots) {
+        return Err(DiscoveryRejection::VimAsset);
+    }
+    if vim_temporary(leaf) {
+        return Err(DiscoveryRejection::VimTemporary);
+    }
+    if excluded(store, &path, leaf) {
+        return Err(DiscoveryRejection::Excluded);
+    }
+    Ok(path)
+}
+
+fn vim_asset(path: &Path, leaf: &str, home: &Path, vim_roots: &[PathBuf]) -> bool {
+    const RUNTIME_FILES: &[&str] = &[
+        "vimrc",
+        ".vimrc",
+        "syntax.vim",
+        "synload.vim",
+        "syncolor.vim",
+        "filetype.vim",
+        "netrwPlugin.vim",
+        ".viminfo",
+    ];
+    if RUNTIME_FILES.contains(&leaf) || leaf.ends_with(".vim") {
+        return true;
+    }
+    let roots = [
+        home.join(".vim"),
+        home.join(".config/vim"),
+        home.join(".local/share/vim"),
+        PathBuf::from("/etc/vim"),
+        PathBuf::from("/usr/share/vim"),
+        PathBuf::from("/usr/local/share/vim"),
+    ];
+    roots
+        .iter()
+        .chain(vim_roots)
+        .any(|root| path.starts_with(root))
+}
+
+fn vim_temporary(leaf: &str) -> bool {
+    let lower = leaf.to_ascii_lowercase();
+    let swap = lower.rsplit_once(".sw").is_some_and(|(_, suffix)| {
+        suffix.len() == 1 && suffix.bytes().all(|c| c.is_ascii_lowercase())
+    });
+    swap || leaf.ends_with('~')
+        || lower.ends_with(".tmp")
+        || lower.ends_with(".temp")
+        || lower.ends_with(".lock")
+        || leaf.starts_with(".#")
+        || leaf.starts_with(".tmp")
+}
+
+fn vim_roots(home: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = env::var_os("VIMRUNTIME") {
+        roots.push(PathBuf::from(root));
+    }
+    roots.push(home.join(".vim"));
+    roots.push(home.join(".config/vim"));
+    roots
+}
+
 fn wildcard(pattern: &str, value: &str) -> bool {
     if let Some((left, right)) = pattern.split_once('*') {
         value.starts_with(left) && value.ends_with(right)
@@ -327,6 +528,15 @@ fn poll_interval() -> Duration {
         .filter(|v| v.is_finite() && *v >= 0.0)
         .map(Duration::from_secs_f64)
         .unwrap_or(Duration::from_millis(20))
+}
+
+fn discovery_interval() -> Duration {
+    env::var("BEDIT_DISCOVERY_SECS")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(Duration::from_secs_f64)
+        .unwrap_or(Duration::from_millis(5))
 }
 
 fn splash(delay: bool) {
@@ -351,6 +561,21 @@ fn editor_exit_code(status: ExitStatus) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn discovery_store(base: &Path) -> Store {
+        Store::new(Config {
+            root: base.join("store"),
+            access: base.join("store/access"),
+            backups: base.join("store/backups"),
+            edits: base.join("store/edits"),
+            dirs: base.join("store/dirs"),
+            tags: base.join("store/tags"),
+            keep_backup_if_no_edit: true,
+            diff_tail_lines: 20,
+            exclude: "*.log".to_owned(),
+        })
+    }
 
     #[test]
     fn target_option_values_match_active_wrappers() {
@@ -373,5 +598,178 @@ mod tests {
     fn exclusion_wildcards_match_legacy_patterns() {
         assert!(wildcard("*.log", "app.log"));
         assert!(!wildcard("*.log", "app.txt"));
+    }
+
+    #[test]
+    fn dynamic_bvi_candidate_filter_is_conservative() {
+        assert!(!discoverable_fd_name("0"));
+        assert!(!discoverable_fd_name("1"));
+        assert!(!discoverable_fd_name("2"));
+        assert!(discoverable_fd_name("3"));
+
+        let base = env::temp_dir().join(format!("bedit-discovery-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let work = base.join("work");
+        let runtime = base.join("vim-runtime");
+        let runtime_roots = [runtime.clone()];
+        fs::create_dir_all(home.join(".vim/plugin")).unwrap();
+        fs::create_dir_all(home.join(".config/vim")).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&runtime).unwrap();
+        fs::create_dir_all(base.join("store/access")).unwrap();
+        let store = discovery_store(&base);
+
+        let ordinary = work.join("b.txt");
+        fs::write(&ordinary, b"ordinary\n").unwrap();
+        let metadata = fs::metadata(&ordinary).unwrap();
+        assert_eq!(
+            discovery_candidate(&store, &home, &runtime_roots, &[], &ordinary, &metadata),
+            Ok(fs::canonicalize(&ordinary).unwrap())
+        );
+
+        let tracked = vec![fs::canonicalize(&ordinary).unwrap()];
+        assert_eq!(
+            discovery_candidate(
+                &store,
+                &home,
+                &runtime_roots,
+                &tracked,
+                &ordinary,
+                &metadata
+            ),
+            Err(DiscoveryRejection::AlreadyTracked)
+        );
+        assert_eq!(
+            discovery_candidate(
+                &store,
+                &home,
+                &runtime_roots,
+                &tracked,
+                &ordinary,
+                &metadata
+            ),
+            Err(DiscoveryRejection::AlreadyTracked)
+        );
+
+        let internal = base.join("store/access/record");
+        fs::write(&internal, b"internal\n").unwrap();
+        assert_eq!(
+            discovery_candidate(
+                &store,
+                &home,
+                &runtime_roots,
+                &[],
+                &internal,
+                &fs::metadata(&internal).unwrap()
+            ),
+            Err(DiscoveryRejection::RepositoryInternal)
+        );
+
+        for path in [
+            Path::new("/proc/self/status"),
+            Path::new("/sys/kernel"),
+            Path::new("/dev/null"),
+        ] {
+            assert!(discovery_candidate(
+                &store,
+                &home,
+                &runtime_roots,
+                &[],
+                path,
+                &fs::metadata(path).unwrap()
+            )
+            .is_err());
+        }
+
+        assert_eq!(
+            discovery_candidate(
+                &store,
+                &home,
+                &runtime_roots,
+                &[],
+                Path::new("/tmp/gone (deleted)"),
+                &metadata
+            ),
+            Err(DiscoveryRejection::Deleted)
+        );
+        assert_eq!(
+            discovery_candidate(
+                &store,
+                &home,
+                &runtime_roots,
+                &[],
+                &work,
+                &fs::metadata(&work).unwrap()
+            ),
+            Err(DiscoveryRejection::NotRegular)
+        );
+
+        let socket_path = work.join("editor.sock");
+        let _socket = UnixListener::bind(&socket_path).unwrap();
+        assert_eq!(
+            discovery_candidate(
+                &store,
+                &home,
+                &runtime_roots,
+                &[],
+                &socket_path,
+                &fs::symlink_metadata(&socket_path).unwrap()
+            ),
+            Err(DiscoveryRejection::NotRegular)
+        );
+
+        for path in [
+            runtime.join("defaults.vim"),
+            home.join(".vim/plugin/example.vim"),
+            home.join(".config/vim/vimrc"),
+        ] {
+            fs::write(&path, b"vim asset\n").unwrap();
+            assert_eq!(
+                discovery_candidate(
+                    &store,
+                    &home,
+                    &runtime_roots,
+                    &[],
+                    &path,
+                    &fs::metadata(&path).unwrap()
+                ),
+                Err(DiscoveryRejection::VimAsset)
+            );
+        }
+
+        for leaf in [
+            "vimrc",
+            ".vimrc",
+            "outside-runtime.vim",
+            "syntax.vim",
+            "synload.vim",
+            "syncolor.vim",
+            "filetype.vim",
+            "netrwPlugin.vim",
+            ".a.txt.swp",
+            ".a.txt.swo",
+            ".a.txt.swn",
+            "a.txt~",
+            ".a.txt.tmp",
+            "app.log",
+        ] {
+            let path = work.join(leaf);
+            fs::write(&path, b"reject\n").unwrap();
+            assert!(
+                discovery_candidate(
+                    &store,
+                    &home,
+                    &runtime_roots,
+                    &[],
+                    &path,
+                    &fs::metadata(&path).unwrap()
+                )
+                .is_err(),
+                "accepted {leaf}"
+            );
+        }
+
+        fs::remove_dir_all(base).unwrap();
     }
 }
