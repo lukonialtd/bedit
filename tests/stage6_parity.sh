@@ -221,4 +221,23 @@ setup rust-real-pico; B="$TMP/rust-real-pico"
 (cd "$B/work" && BEDIT_HOME="$B/store" HOME="$B" BEDIT_EDITOR=/usr/bin/pico "$R/bpico-rust" --version) >"$B/pico.out" 2>"$B/pico.err"
 grep -i 'pico\|nano' "$B/pico.out" >/dev/null
 
+# Real Emacs batch boundary: argv reaches Emacs, its save is final-flushed, and
+# the non-TTY wrapper preserves streams/status without UI or unrelated tracking.
+setup rust-real-emacs; B="$TMP/rust-real-emacs"
+set +e
+(cd "$B/work" && timeout 2 env BEDIT_SPLASH_MS=3000 BEDIT_HOME="$B/store" HOME="$B" BEDIT_EDITOR=/usr/bin/emacs "$R/bemacs-rust" --quick --batch a.txt --eval '(progn (goto-char (point-max)) (insert "real emacs\n") (save-buffer) (princ (format "emacs argv:%S\n" command-line-args)) (princ "emacs stdout\n") (message "emacs stderr") (kill-emacs 7))') >"$B/emacs.out" 2>"$B/emacs.err"
+emacs_rc=$?
+set -e
+expect "$emacs_rc" 7 real-emacs-status
+grep -F '"a.txt"' "$B/emacs.out" >/dev/null
+grep -Fx 'emacs stdout' "$B/emacs.out" >/dev/null
+grep -Fx 'emacs stderr' "$B/emacs.err" >/dev/null
+grep -Fx 'real emacs' "$B/work/a.txt" >/dev/null
+grep -F 'accessed and edited a.txt, revision 1' "$B/emacs.out" >/dev/null
+! grep -i 'edits backed up by Bedit' "$B/emacs.out" >/dev/null
+! grep "$(printf '\033')" "$B/emacs.out" >/dev/null
+expect "$(find "$B/store/access" -type f | wc -l)" 1 real-emacs-tracked-files
+BEDIT_HOME="$B/store" HOME="$B" "$ROOT/bin/bedit" -gbd "$B/work/a.txt" 1 | tail -n 1 | grep -Fx 'real emacs' >/dev/null
+BEDIT_HOME="$B/store" HOME="$B" "$ROOT/target/debug/bedit-rust" -gbd "$B/work/a.txt" 1 | tail -n 1 | grep -Fx 'real emacs' >/dev/null
+
 echo '[stage6] parity complete'

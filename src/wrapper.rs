@@ -72,7 +72,6 @@ pub fn main(spec: WrapperSpec, args: Vec<String>) -> i32 {
 }
 
 fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
-    let _wrapper_name = spec.wrapper;
     let config = Config::from_environment()?;
     for path in [
         &config.access,
@@ -87,7 +86,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     let editor = env::var("BEDIT_EDITOR")
         .or_else(|_| env::var("EDITOR"))
         .unwrap_or_else(|_| spec.editor.to_owned());
-    let mut tracks = collect_tracks(&store, &args)?;
+    let mut tracks = collect_tracks(&store, &spec, &args)?;
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let terminal = TerminalState::capture(interactive);
     if interactive {
@@ -134,7 +133,7 @@ fn install_signal_forwarding() {
     }
 }
 
-fn collect_tracks(store: &Store, args: &[String]) -> io::Result<Vec<Track>> {
+fn collect_tracks(store: &Store, spec: &WrapperSpec, args: &[String]) -> io::Result<Vec<Track>> {
     let mut result = Vec::new();
     let mut consume_next = false;
     for arg in args {
@@ -145,7 +144,7 @@ fn collect_tracks(store: &Store, args: &[String]) -> io::Result<Vec<Track>> {
         if arg == "--" || arg.starts_with('+') {
             continue;
         }
-        if option_takes_value(arg) {
+        if option_takes_value(spec, arg) {
             consume_next = true;
             continue;
         }
@@ -261,11 +260,11 @@ fn print_diff_tail(store: &Store, track: &Track, current: &[u8]) {
     let _ = fs::remove_file(right);
 }
 
-fn option_takes_value(arg: &str) -> bool {
+fn option_takes_value(spec: &WrapperSpec, arg: &str) -> bool {
     matches!(
         arg,
         "-t" | "-T" | "-u" | "-U" | "-i" | "-p" | "-c" | "-S" | "-o" | "-O"
-    )
+    ) || (spec.wrapper == "bemacs" && matches!(arg, "--eval" | "--execute"))
 }
 
 fn absolute_local(arg: &str) -> io::Result<PathBuf> {
@@ -335,9 +334,19 @@ mod tests {
 
     #[test]
     fn target_option_values_match_active_wrappers() {
-        assert!(option_takes_value("-c"));
-        assert!(option_takes_value("-O"));
-        assert!(!option_takes_value("-x"));
+        let vi = WrapperSpec {
+            wrapper: "bvi",
+            editor: "vi",
+        };
+        let emacs = WrapperSpec {
+            wrapper: "bemacs",
+            editor: "emacs",
+        };
+        assert!(option_takes_value(&vi, "-c"));
+        assert!(option_takes_value(&vi, "-O"));
+        assert!(!option_takes_value(&vi, "-x"));
+        assert!(option_takes_value(&emacs, "--eval"));
+        assert!(option_takes_value(&emacs, "--execute"));
     }
 
     #[test]

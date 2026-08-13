@@ -64,3 +64,10 @@ migration. It is intentionally not a verbatim conversation transcript.
     track only explicit files with stable polling and final flush; add a TTY-only
     Bedit splash and exit banner; prove real-editor and fake-editor boundaries;
     retain Perl and avoid dynamic discovery, TUI work, cutover, push, or merge.
+
+12. Request Stage 6.1 verification against newly installed real Emacs. Add the
+    smallest deterministic batch-mode boundary coverage for argv, explicit-file
+    saving and final flush, streams/status, non-TTY UI suppression, repository
+    interoperability, and unrelated-file exclusion. Fix only a demonstrated Emacs
+    parity defect, rerun all gates, commit the focused fix if needed, and stop
+    before Stage 7 without pushing.

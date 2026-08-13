@@ -10,7 +10,7 @@ multiple writes, no writes, stdio, explicit exit codes, and termination.
 | Shared launch | Wrapper→editor mapping, `BEDIT_EDITOR` override, unchanged argv, stdin/stdout/stderr, exit status |
 | Targets | Existing/new, relative/absolute, multiple files, option values, `--`, directories, exclusions, repository internals |
 | Watcher | Stable polling near 20 ms, repeated human-paced saves, final flush, no-edit backup, backup-only diff failure |
-| Editors | Fake-editor parity for bed/ed, bvi/vi, bnano/nano, bpico/pico, bemacs/emacs; real non-interactive ed and vi checks |
+| Editors | Fake-editor parity for bed/ed, bvi/vi, bnano/nano, bpico/pico, bemacs/emacs; real non-interactive ed, vi, Nano/Pico version, and Emacs batch edit checks |
 | Process | Signal-derived exit, final safe flush, no surviving editor/watcher process |
 | UI | TTY-only startup splash and exit banner, injected zero delay, banner ordering, no ANSI or delay when redirected |
 | Interop | Perl reads and renders Rust-wrapper legacy revisions; Rust continues rendering them |
