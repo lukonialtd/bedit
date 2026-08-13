@@ -34,8 +34,8 @@ printf '#!/bin/sh\nprintf old\\n\n' > "$TMP/prefix/libexec/bedit/bedit-rust"
 chmod 755 "$TMP/prefix/libexec/bedit/bedit-rust"
 printf stale > "$TMP/prefix/libexec/bedit/bedit-perl"
 ln -s ../libexec/bedit/bedit-perl "$TMP/prefix/bin/bedit-perl"
-BEDIT_RUST_BIN_DIR="$TMP/fake" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix"
-BEDIT_RUST_BIN_DIR="$TMP/fake" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix"
+BEDIT_CONFIG_DIR="$TMP/etc/bedit" BEDIT_RUST_BIN_DIR="$TMP/fake" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix"
+BEDIT_CONFIG_DIR="$TMP/etc/bedit" BEDIT_RUST_BIN_DIR="$TMP/fake" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix"
 grep -F 'printf old' "$TMP/prefix/libexec/bedit/bedit-rust.previous" >/dev/null || fail 'replaced binary backup missing'
 [ ! -e "$TMP/prefix/bin/bedit-perl" ] && [ ! -e "$TMP/prefix/libexec/bedit/bedit-perl" ] || fail 'stale Perl install route remains'
 

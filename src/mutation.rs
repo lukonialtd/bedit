@@ -25,7 +25,7 @@ pub fn write_tag(store: &Store, revision: &Revision, text: &str) -> io::Result<(
         revision.number,
         't',
     );
-    atomic_write(&path, format!("{text}\n").as_bytes())
+    atomic_write(store, &path, format!("{text}\n").as_bytes())
 }
 
 pub fn create_revision(
@@ -99,11 +99,12 @@ fn publish_revision(
 ) -> io::Result<()> {
     let config = store.config();
     for directory in [&config.access, &config.backups, &config.edits, &config.dirs] {
-        fs::create_dir_all(directory)?;
+        config.create_dir_all(directory)?;
     }
     let branch = config.dirs.join(key);
-    fs::create_dir_all(&branch)?;
+    config.create_dir_all(&branch)?;
     atomic_write(
+        store,
         &branch.join(".branch"),
         format!("{}\n", full.parent().unwrap().display()).as_bytes(),
     )?;
@@ -113,10 +114,10 @@ fn publish_revision(
     let access_path = record_path(&config.access, key, leaf, number, 'a');
     let mut created = Vec::<PathBuf>::new();
     let result = (|| {
-        atomic_write(&backup_path, payload.backup)?;
+        atomic_write(store, &backup_path, payload.backup)?;
         created.push(backup_path.clone());
         if let Some(bytes) = payload.diff {
-            atomic_write(&diff_path, bytes)?;
+            atomic_write(store, &diff_path, bytes)?;
             created.push(diff_path.clone());
         }
         let epoch = SystemTime::now()
@@ -125,15 +126,21 @@ fn publish_revision(
             .as_secs();
         let stamp = timestamp(epoch);
         atomic_write(
+            store,
             &access_path,
             format!("{epoch}\t{stamp}\t{}\t{editor}\n", full.display()).as_bytes(),
         )?;
         created.push(access_path.clone());
-        link(&branch, leaf, number, 'b', &backup_path)?;
-        if payload.diff.is_some() {
-            link(&branch, leaf, number, 'd', &diff_path)?;
+        if config.actor != config.history_owner {
+            let actor_path = record_path(&config.actors, key, leaf, number, 'u');
+            atomic_write(store, &actor_path, format!("{}\n", config.actor).as_bytes())?;
+            created.push(actor_path);
         }
-        link(&branch, leaf, number, 'a', &access_path)?;
+        link(store, &branch, leaf, number, 'b', &backup_path)?;
+        if payload.diff.is_some() {
+            link(store, &branch, leaf, number, 'd', &diff_path)?;
+        }
+        link(store, &branch, leaf, number, 'a', &access_path)?;
         Ok(())
     })();
     if result.is_err() {
@@ -149,10 +156,18 @@ fn publish_revision(
     result
 }
 
-fn link(branch: &Path, leaf: &str, number: u64, kind: char, target: &Path) -> io::Result<()> {
+fn link(
+    store: &Store,
+    branch: &Path,
+    leaf: &str,
+    number: u64,
+    kind: char,
+    target: &Path,
+) -> io::Result<()> {
     let path = branch.join(format!("{leaf}::_::{number}::_::{kind}"));
     let _ = fs::remove_file(&path);
-    symlink(target, path)
+    symlink(target, &path)?;
+    store.config().own_symlink(&path)
 }
 
 fn generate_diff(
@@ -199,13 +214,16 @@ fn generate_diff(
     }
 }
 
-fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+fn atomic_write(store: &Store, path: &Path, data: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
+    store.config().create_dir_all(parent)?;
     let staged = parent.join(format!(".bedit-write-{}-{}", std::process::id(), nonce()));
-    let result = fs::write(&staged, data).and_then(|_| fs::rename(&staged, path));
+    let result = fs::write(&staged, data)
+        .and_then(|_| store.config().own(&staged))
+        .and_then(|_| fs::rename(&staged, path));
     let _ = fs::remove_file(staged);
-    result
+    result?;
+    Ok(())
 }
 
 fn timestamp(epoch: u64) -> String {
@@ -223,4 +241,53 @@ fn nonce() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn root_policy_history_can_distinguish_two_sudo_actors() {
+        let base = std::env::temp_dir().join(format!("bedit-actors-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/privileged.conf");
+        let mut config = Config::load(base.join("store"), &base.join("missing"), &base).unwrap();
+        fs::create_dir_all(&config.root).unwrap();
+        config.history_owner = "root".into();
+        config.actor = "luke".into();
+        let first = Store::new(config.clone());
+        create_revision(&first, &path, "vi", b"one\n", b"two\n").unwrap();
+        config.actor = "pat".into();
+        let second = Store::new(config);
+        create_revision(&second, &path, "vi", b"two\n", b"three\n").unwrap();
+        let revisions = second.revisions().unwrap();
+        assert_eq!(
+            revisions
+                .iter()
+                .map(|r| r.actor.as_str())
+                .collect::<Vec<_>>(),
+            ["luke", "pat"]
+        );
+        for revision in &revisions {
+            let access = record_path(
+                &second.config().access,
+                &revision.key,
+                &revision.leaf,
+                revision.number,
+                'a',
+            );
+            assert_eq!(
+                fs::read_to_string(access)
+                    .unwrap()
+                    .trim_end()
+                    .split('\t')
+                    .count(),
+                4
+            );
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
 }

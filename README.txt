@@ -10,9 +10,25 @@ Bedit is implemented in Rust. The active command set is:
   bpico  Pico wrapper
   bemacs Emacs wrapper
 
-Install into a user prefix with:
+Install system-wide with:
 
-  ./install_bedit.sh --prefix "$HOME/.local"
+  sudo ./install_bedit.sh --prefix /usr/local
+
+The installer asks where sudo-initiated edits should store history. Enter (or
+option 1) selects root's repository, providing one central audit history for
+privileged files. For unattended installs use either:
+
+  sudo ./install_bedit.sh --prefix /usr/local --sudo-history root
+  sudo ./install_bedit.sh --prefix /usr/local --sudo-history user
+
+The root-controlled machine policy is `/etc/bedit/config.toml`:
+
+  sudo_history = "root"
+
+An administrator can later change the value to `"user"`. There is no per-user
+override. Under either policy, revision metadata identifies the validated
+original `SUDO_USER`; direct root edits are attributed to root. Repository
+selection uses system account homes, not sudo's inherited or rewritten `HOME`.
 
 The installer builds and installs only Rust binaries and is safe to repeat. It
 does not expose an implementation selector or fallback implementation.

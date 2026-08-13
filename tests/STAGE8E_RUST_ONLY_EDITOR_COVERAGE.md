@@ -10,9 +10,8 @@ The command map is `bedit`, `bed -> ed`, `bvi -> vi`, `bnvim -> nvim`,
 candidate filtering, signal, terminal, splash, and revision code.
 
 Neovim rejects its runtime plus user config, data, cache, and state roots while
-ordinary project Lua/Vimscript remains eligible. The bounded real-Neovim test is
-ready but skipped on hosts without `nvim`; on Debian/Ubuntu install it with
-`sudo apt-get install neovim`.
+ordinary project Lua/Vimscript remains eligible. The installed Neovim passes the
+bounded real same-session open/save/discovery boundary in the Stage 8E suite.
 
 BusyBox vi is exercised through `bvi` using an isolated PATH symlink and a
 bounded PTY session. It verifies an ordinary save, final flush, exact revision

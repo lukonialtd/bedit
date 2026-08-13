@@ -143,3 +143,26 @@ migration. It is intentionally not a verbatim conversation transcript.
     accepted behavior unchanged, do not start the TUI or add editors beyond
     Neovim, run all relevant gates, commit one Rust-only milestone, and do not
     push.
+
+24. Repeat the Stage 8E Rust-only cleanup, Neovim wrapper, and BusyBox vi
+    compatibility request with the same acceptance criteria. Inspection showed
+    that commit `1877a8f` had already completed and committed this exact scope,
+    with a clean tree and provisional macOS verification still preserved, so no
+    duplicate implementation or milestone commit was warranted.
+
+25. Report that Neovim is installed and request verification of only the existing
+    `bnvim -> nvim` implementation. Require a bounded real same-session discovery
+    and save boundary plus argv, streams, exit, final-flush, filtering, rendering,
+    and non-TTY checks; make no feature, TUI, sudo/history, or macOS Stage 8D
+    changes, run focused and wider gates, and avoid a commit unless verification
+    exposes a genuine fix or requires a test addition.
+
+26. Approve configurable machine-wide ownership for sudo-initiated history.
+    Default privileged edits to root's consolidated repository, optionally route
+    them to the validated invoking account via `/etc/bedit/config.toml`, and keep
+    effective identity, history owner, and human actor distinct. Require strict
+    sudo-context validation, account-database home resolution, safe ownership of
+    only newly created user-policy repository objects, shared CLI/wrapper/session
+    routing, actor metadata, an interactive and unattended installer policy, an
+    isolated test matrix, all Rust/editor gates, and a separate commit. Defer the
+    TUI, macOS verification, new editors, Perl, format migration, and push.

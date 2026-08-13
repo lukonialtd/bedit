@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::identity::{runtime_identity, system_config_path, RuntimeIdentity, SudoHistoryPolicy};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub root: PathBuf,
@@ -12,6 +14,10 @@ pub struct Config {
     pub edits: PathBuf,
     pub dirs: PathBuf,
     pub tags: PathBuf,
+    pub actors: PathBuf,
+    pub actor: String,
+    pub history_owner: String,
+    pub ownership: Option<(u32, u32)>,
     pub keep_backup_if_no_edit: bool,
     pub diff_tail_lines: usize,
     pub exclude: String,
@@ -19,16 +25,48 @@ pub struct Config {
 
 impl Config {
     pub fn from_environment() -> io::Result<Self> {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;
-        let root = env::var_os("BEDIT_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("bedit"));
-        Self::load(root, &home.join(".bedit"), &home)
+        let (identity, policy) = runtime_identity(&system_config_path())?;
+        let inherited_home = env::var_os("HOME").map(PathBuf::from);
+        let home = repository_home(&identity, inherited_home.as_deref());
+        let allow_sudo_test_override = cfg!(debug_assertions)
+            && env::var_os("BEDIT_TESTING").as_deref() == Some(std::ffi::OsStr::new("1"));
+        let root = repository_root(
+            &identity,
+            &home,
+            env::var_os("BEDIT_HOME").as_deref(),
+            allow_sudo_test_override,
+        );
+        let ownership = (identity.sudo && policy == SudoHistoryPolicy::User)
+            .then_some((identity.history_owner.uid, identity.history_owner.gid));
+        Self::load_with_identity(
+            root,
+            &home.join(".bedit"),
+            &home,
+            identity.actor,
+            identity.history_owner.name,
+            ownership,
+        )
     }
 
     pub fn load(root: PathBuf, rc_path: &Path, home: &Path) -> io::Result<Self> {
+        let user = std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .unwrap_or_default();
+        Self::load_with_identity(root, rc_path, home, user.clone(), user, None)
+    }
+
+    fn load_with_identity(
+        root: PathBuf,
+        rc_path: &Path,
+        home: &Path,
+        actor: String,
+        history_owner: String,
+        ownership: Option<(u32, u32)>,
+    ) -> io::Result<Self> {
         let mut values = HashMap::new();
         if rc_path.is_file() {
             for line in fs::read_to_string(rc_path)?.lines() {
@@ -59,6 +97,7 @@ impl Config {
         let edits = location("Edits", "edits");
         let dirs = location("Dirs", "dirs");
         let tags = location("Tags", "tags");
+        let actors = root.join("actors");
 
         Ok(Self {
             root,
@@ -67,6 +106,10 @@ impl Config {
             edits,
             dirs,
             tags,
+            actors,
+            actor,
+            history_owner,
+            ownership,
             keep_backup_if_no_edit: values.get("keepBackupIfNoEdit").is_none_or(|v| v != "0"),
             diff_tail_lines: values
                 .get("DiffTailLines")
@@ -78,6 +121,73 @@ impl Config {
                 .unwrap_or_else(|| "*.log,*::_::a,*::_::b,*::_::d".to_owned()),
         })
     }
+
+    pub fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        let mut missing = Vec::new();
+        let mut cursor = path;
+        while !cursor.exists() {
+            missing.push(cursor.to_path_buf());
+            let Some(parent) = cursor.parent() else { break };
+            cursor = parent;
+        }
+        fs::create_dir_all(path)?;
+        for created in missing.into_iter().rev() {
+            self.own(&created)?;
+        }
+        Ok(())
+    }
+
+    pub fn own(&self, path: &Path) -> io::Result<()> {
+        let Some((uid, gid)) = self.ownership else {
+            return Ok(());
+        };
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+        if unsafe { libc::chown(path.as_ptr(), uid, gid) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    pub fn own_symlink(&self, path: &Path) -> io::Result<()> {
+        let Some((uid, gid)) = self.ownership else {
+            return Ok(());
+        };
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+        if unsafe { libc::lchown(path.as_ptr(), uid, gid) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
+fn repository_home(identity: &RuntimeIdentity, inherited_home: Option<&Path>) -> PathBuf {
+    if identity.sudo || identity.effective.uid == 0 {
+        identity.history_owner.home.clone()
+    } else {
+        inherited_home
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| identity.history_owner.home.clone())
+    }
+}
+
+fn repository_root(
+    identity: &RuntimeIdentity,
+    history_home: &Path,
+    override_root: Option<&std::ffi::OsStr>,
+    allow_sudo_test_override: bool,
+) -> PathBuf {
+    if !identity.sudo || allow_sudo_test_override {
+        if let Some(root) = override_root {
+            return PathBuf::from(root);
+        }
+    }
+    history_home.join("bedit")
 }
 
 fn expand_home(value: &str, home: &Path) -> String {
@@ -93,6 +203,7 @@ fn expand_home(value: &str, home: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::Account;
 
     #[test]
     fn loads_legacy_locations_and_values() {
@@ -110,5 +221,50 @@ mod tests {
         assert_eq!(config.diff_tail_lines, 7);
         assert!(!config.keep_backup_if_no_edit);
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn sudo_and_direct_root_ignore_inherited_home() {
+        let root = Account {
+            name: "root".into(),
+            uid: 0,
+            gid: 0,
+            home: "/root-real".into(),
+        };
+        let luke = Account {
+            name: "luke".into(),
+            uid: 1001,
+            gid: 1001,
+            home: "/srv/luke".into(),
+        };
+        let sudo_user_policy = RuntimeIdentity {
+            effective: root.clone(),
+            history_owner: luke,
+            actor: "luke".into(),
+            sudo: true,
+        };
+        assert_eq!(
+            repository_home(&sudo_user_policy, Some(Path::new("/preserved/home"))),
+            PathBuf::from("/srv/luke")
+        );
+        assert_eq!(
+            repository_root(
+                &sudo_user_policy,
+                Path::new("/srv/luke"),
+                Some(std::ffi::OsStr::new("/preserved/store")),
+                false,
+            ),
+            PathBuf::from("/srv/luke/bedit")
+        );
+        let direct_root = RuntimeIdentity {
+            effective: root.clone(),
+            history_owner: root,
+            actor: "root".into(),
+            sudo: false,
+        };
+        assert_eq!(
+            repository_home(&direct_root, Some(Path::new("/misleading/home"))),
+            PathBuf::from("/root-real")
+        );
     }
 }

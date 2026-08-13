@@ -85,7 +85,9 @@ pub fn main(mut args: Vec<String>) -> i32 {
         &config.dirs,
         &config.tags,
     ] {
-        let _ = fs::create_dir_all(path);
+        if let Err(error) = config.create_dir_all(path) {
+            return raw_error(&error.to_string(), 255);
+        }
     }
     let store = Store::new(config);
     let Some(flag) = args.first().map(String::as_str) else {
@@ -509,7 +511,6 @@ fn history(store: &Store, query: Option<&String>, out: &Output) -> Result<(), Cl
             .then_with(|| a.access.path.cmp(&b.access.path))
             .then_with(|| b.number.cmp(&a.number))
     });
-    let user = current_user();
     let displays: Vec<String> = rows
         .iter()
         .map(|r| {
@@ -533,7 +534,7 @@ fn history(store: &Store, query: Option<&String>, out: &Output) -> Result<(), Cl
         .max()
         .unwrap_or(6)
         .max(6);
-    let uw = user.len().max(4);
+    let uw = rows.iter().map(|r| r.actor.len()).max().unwrap_or(4).max(4);
     let tw = rows
         .iter()
         .map(|r| r.tag.as_deref().unwrap_or("").len())
@@ -575,7 +576,7 @@ fn history(store: &Store, query: Option<&String>, out: &Output) -> Result<(), Cl
             file_text,
             short_stamp(r.access.epoch),
             r.access.editor.chars().take(4).collect::<String>(),
-            user,
+            r.actor,
             tag_text
         );
     }
@@ -888,7 +889,7 @@ fn listing(store: &Store, flag: &str, args: &[String], out: &Output) -> Result<(
             },
             epoch: row.map_or(0, |r| r.access.epoch),
             editor: row.map_or(String::new(), |r| r.access.editor.chars().take(4).collect()),
-            user: current_user(),
+            user: row.map_or_else(current_user, |r| r.actor.clone()),
         });
     }
     match flag {

@@ -23,6 +23,7 @@ pub struct Revision {
     pub backup: PathBuf,
     pub diff: Option<PathBuf>,
     pub tag: Option<String>,
+    pub actor: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +77,14 @@ impl Store {
             } else {
                 None
             };
+            let actor_path = record_path(&self.config.actors, &key, &leaf, number, 'u');
+            let actor = if actor_path.is_file() {
+                fs::read_to_string(actor_path)?
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned()
+            } else {
+                self.config.history_owner.clone()
+            };
             revisions.push(Revision {
                 key,
                 leaf,
@@ -84,6 +93,7 @@ impl Store {
                 backup,
                 diff: diff_path.is_file().then_some(diff_path),
                 tag,
+                actor,
             });
         }
         revisions.sort_by(|a, b| {

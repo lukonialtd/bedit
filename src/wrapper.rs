@@ -208,7 +208,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
         &config.dirs,
         &config.tags,
     ] {
-        fs::create_dir_all(path)?;
+        config.create_dir_all(path)?;
     }
     let store = Store::new(config);
     let editor = env::var("BEDIT_EDITOR")
@@ -928,6 +928,10 @@ mod tests {
             edits: base.join("store/edits"),
             dirs: base.join("store/dirs"),
             tags: base.join("store/tags"),
+            actors: base.join("store/actors"),
+            actor: "tester".into(),
+            history_owner: "tester".into(),
+            ownership: None,
             keep_backup_if_no_edit: true,
             diff_tail_lines: 20,
             exclude: "*.log".to_owned(),

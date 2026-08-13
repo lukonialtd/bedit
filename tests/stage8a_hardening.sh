@@ -19,7 +19,7 @@ for name in bedit bed bvi bnvim bnano bpico bemacs; do
 done
 rm "$TMP/fake-rust/bemacs-rust"
 set +e
-BEDIT_RUST_BIN_DIR="$TMP/fake-rust" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix" >"$TMP/install.out" 2>"$TMP/install.err"
+BEDIT_CONFIG_DIR="$TMP/etc/bedit" BEDIT_RUST_BIN_DIR="$TMP/fake-rust" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix" >"$TMP/install.out" 2>"$TMP/install.err"
 install_rc=$?
 set -e
 [ "$install_rc" -ne 0 ] || fail 'installer accepted an incomplete Rust build'
