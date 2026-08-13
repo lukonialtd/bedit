@@ -249,7 +249,21 @@ sub process_track {
     return if defined $t->{last_sig} && $sig eq $t->{last_sig};
   }
 
-  my $d = diffu($t->{base}, $t->{file}, $t->{base}, $t->{file});
+  my $d = '';
+  my $diff_ok = eval {
+    $d = diffu($t->{base}, $t->{file}, $t->{base}, $t->{file});
+    1;
+  };
+
+  if (!$diff_ok) {
+    my $r = write_rev($t->{file}, $t->{branch}, $t->{leaf}, $editor_name, $t->{file}, '');
+    append_log($log, "warning: diff failed for $t->{leaf}; saved backup-only revision $r");
+    system('cp','--',$t->{file},$t->{base}) == 0
+      or append_log($log, "warning: cannot refresh baseline for $t->{leaf}");
+    $t->{seen_any} = 1;
+    $t->{last_sig} = file_sig($t->{file});
+    return;
+  }
 
   if (length $d) {
     my @l = split /\n/, $d;

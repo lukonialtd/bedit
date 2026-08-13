@@ -204,7 +204,7 @@ assert_contains "$TMP_DIR/ls_file.out" "a.txt"
 
 run_and_capture '[smoke] ls by user' "$TMP_DIR/ls_user.out" \
   "$SELF_DIR/bin/bedit" -lsu "$TEST_ROOT/one"
-assert_contains "$TMP_DIR/ls_user.out" "root"
+assert_contains "$TMP_DIR/ls_user.out" "$(id -un)"
 
 run_and_capture '[smoke] ls grouped' "$TMP_DIR/ls_group.out" \
   "$SELF_DIR/bin/bedit" -lsg "$TEST_ROOT/one"
@@ -244,4 +244,3 @@ assert_contains "$TMP_DIR/not_in_repo.out" "does not exist in the bedit repo"
 
 cleanup
 echo '[smoke] complete'
-

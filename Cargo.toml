@@ -1,0 +1,12 @@
+[package]
+name = "bedit"
+version = "0.1.0"
+edition = "2021"
+description = "Compatibility-first Rust migration of the bedit revision store"
+license = "MIT"
+
+[lib]
+name = "bedit"
+path = "src/lib.rs"
+
+[dependencies]
