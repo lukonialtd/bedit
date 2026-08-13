@@ -1,0 +1,77 @@
+.TH BEDIT 1 "2026-04-13" "bedit v10.1.1" "User Commands"
+.SH NAME
+bedit \- inspect and operate on tracked revisions in the bedit repository
+.SH SYNOPSIS
+.B bedit
+.BI -r " FILE [REV]"
+.br
+.B bedit
+.BI -g " FILE [REV]"
+.br
+.B bedit
+.BI -s " TERM"
+.br
+.B bedit
+.BI -s " FILE TERM"
+.br
+.B bedit
+.BI -w " FILE"
+.br
+.B bedit
+.BI -d " FILE REV1 REV2"
+.br
+.B bedit
+.BI -h " [FILE]"
+.SH DESCRIPTION
+.B bedit
+owns repository inspection and restore commands.
+Editor wrappers such as
+.BR bvi ,
+.BR bed ,
+.BR bnano ,
+.BR bpico ,
+and
+.B bemacs
+are for editing files; they do not accept the repository command arguments.
+.SH COMMANDS
+.TP
+.BI -r " FILE [REV]"
+Restore FILE from stored revision REV.
+If REV is omitted, the latest stored revision for that file is used.
+.TP
+.BI -g " FILE [REV]"
+Print the stored contents of FILE revision REV to stdout.
+If REV is omitted, the latest stored revision for that file is printed.
+.TP
+.BI -s " TERM"
+Search all tracked live files for TERM.
+.TP
+.BI -s " FILE TERM"
+Search one tracked file for TERM.
+.TP
+.BI -w " FILE"
+Show known tracked locations for FILE.
+.TP
+.BI -d " FILE REV1 REV2"
+Diff two stored revisions of FILE.
+.TP
+.BI -h " [FILE]"
+Show revision history.
+With FILE, constrain history to that tracked file.
+Without FILE, show all tracked history.
+.SH FILES
+.TP
+.I ~/.bedit
+Optional configuration file.
+.TP
+.I ~/bedit/access
+Access metadata.
+.TP
+.I ~/bedit/backups
+Stored revision contents.
+.TP
+.I ~/bedit/edits
+Stored diffs.
+.TP
+.I ~/bedit/dirs
+Directory index.

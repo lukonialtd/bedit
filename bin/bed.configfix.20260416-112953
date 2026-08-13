@@ -1,0 +1,28 @@
+#!/usr/bin/env perl
+use strict; use warnings;
+use File::Path qw(make_path);
+use Cwd qw(abs_path getcwd);
+use File::Basename qw(dirname basename);
+use POSIX qw(strftime);
+
+my $SEP='::_::'; my $WRAPPER='bed'; my $EDITOR='ed';
+sub home { return $ENV{BEDIT_HOME} if defined $ENV{BEDIT_HOME} && $ENV{BEDIT_HOME} ne ''; return "$ENV{HOME}/bedit" if defined $ENV{HOME} && $ENV{HOME} ne ''; my @pw=getpwuid($<); return "$pw[7]/bedit" if @pw; die "no home\n"; }
+my $ROOT=home();
+my %C=(Access=>"$ROOT/access",Backups=>"$ROOT/backups",Edits=>"$ROOT/edits",Dirs=>"$ROOT/dirs",keepBackupIfNoEdit=>1,ColorDiff=>1,DiffTailLines=>20,exclude=>'*.log,*::_::a,*::_::b,*::_::d');
+for my $d ($C{Access},$C{Backups},$C{Edits},$C{Dirs}) { make_path($d) unless -d $d; }
+sub res { my($a)=@_; die "no file\n" unless defined $a && $a ne ''; my $f=($a=~m{^/})?$a:getcwd()."/$a"; my $b=dirname($f); my $l=basename($f); my $r=abs_path($b); $b=$r if defined $r; return("$b/$l",$b,$l); }
+sub key { my $b=shift; $b =~ s{^/}{}; $b =~ s{/+}{_}g; $b =~ s{[^A-Za-z0-9._-]}{_}g; return $b eq '' ? 'root' : $b; }
+sub latest { my($k,$l)=@_; my $m=0; opendir(my $dh,$C{Backups}) or return 0; while(my $f=readdir($dh)){ next unless $f =~ /^(.*?)\Q$SEP\E(.*?)\Q$SEP\E(\d+)\Q$SEP\Eb$/; $m=$3 if $1 eq $k && $2 eq $l && $3>$m; } closedir($dh); return $m; }
+sub meta { my($k,$b)=@_; my $d="$C{Dirs}/$k"; make_path($d) unless -d $d; open(my $fh,'>',"$d/.branch") or die; print $fh "$b\n"; close($fh); }
+sub linki { my($kind,$k,$l,$r,$p)=@_; my $d="$C{Dirs}/$k"; make_path($d) unless -d $d; my $ln="$d/$l$SEP$r$SEP$kind"; unlink $ln if -e $ln || -l $ln; symlink($p,$ln); }
+sub diffu { my($l,$r,$ll,$rl)=@_; my $t=qx(diff -u -- "$l" "$r"); my $s=$? >> 8; die "diff failed\n" if $s>1; $t =~ s{^\Q--- $l\E}{--- $ll}m; $t =~ s{^\Q\+\+\+ $r\E}{+++ $rl}m; return $t; }
+sub dtail { my($d)=@_; my @l=split /\n/,$d; my $n=$C{DiffTailLines}; $n=20 unless defined $n && $n =~ /^\d+$/; @l=@l[-$n..-1] if @l>$n; print "$_\n" for @l; }
+sub excluded { my($path,$leaf)=@_; my @p=grep { $_ ne '' } split(/\s*,\s*/,($C{exclude}//'')); for my $pat (@p){ my $re=quotemeta($pat); $re =~ s/\\\*/.*/g; return 1 if $path =~ /^$re$/ || $leaf =~ /^$re$/; } return 0; }
+sub revision_backup_path { my ($k,$l,$r)=@_; return "$C{Backups}/$k$SEP$l$SEP$r$SEP".'b'; }
+sub revision_diff_path   { my ($k,$l,$r)=@_; return "$C{Edits}/$k$SEP$l$SEP$r$SEP".'d'; }
+sub write_rev { my($full,$b,$l,$editor,$src,$diff)=@_; my $k=key($b); meta($k,$b); my $r=latest($k,$l)+1; my $t=time(); my $a="$C{Access}/$k$SEP$l$SEP$r$SEP".'a'; open(my $af,'>',$a) or die; print $af "$t\t".strftime('%Y-%m-%d %H:%M:%S %z',gmtime($t))."\t$full\t$editor\n"; close($af); linki('a',$k,$l,$r,$a); my $bp=revision_backup_path($k,$l,$r); system('cp','--',$src,$bp)==0 or die; linki('b',$k,$l,$r,$bp); if(length($diff||'')){ my $df=revision_diff_path($k,$l,$r); open(my $fh,'>',$df) or die; print $fh $diff; close($fh); linki('d',$k,$l,$r,$df); } return $r; }
+my @files=@ARGV; die "$WRAPPER takes file targets only; use bedit for repo commands\n" unless @files; for(@files){ die "$WRAPPER takes file targets only; use bedit for repo commands\n" if /^-/; }
+my @tracked; my @all; my $editor=$ENV{BEDIT_EDITOR} || $ENV{EDITOR} || $EDITOR;
+for my $arg (@files){ my($f,$b,$l)=res($arg); push @all,$f; next if excluded($f,$l); if(!-e $f){ open(my $fh,'>',$f) or die; close($fh); } my $tmp="$ROOT/.before-$$-$l"; system('cp','--',$f,$tmp)==0 or die "Cannot snapshot\n"; push @tracked,[$f,$b,$l,$tmp]; }
+system($editor,@all)==0 or die "Editor failed\n";
+for my $t (@tracked){ my($f,$b,$l,$tmp)=@$t; my $d=diffu($tmp,$f,$tmp,$f); if(length $d){ dtail($d); my $r=write_rev($f,$b,$l,$editor,$tmp,$d); print "accessed and edited $l, revision $r\n"; } else { print "accessed but didn't edit $l\n"; } unlink $tmp if -e $tmp; }

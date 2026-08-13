@@ -1,0 +1,95 @@
+#!/bin/sh
+set -u
+
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+TEST_ROOT=$(mktemp -d /tmp/bedit-v10.1.5.XXXXXX)
+TEST_STORE="$TEST_ROOT/repo"
+
+export BEDIT_HOME="$TEST_STORE"
+
+mkdir -p "$TEST_ROOT/one" "$TEST_ROOT/two"
+printf 'one\n' > "$TEST_ROOT/one/a.txt"
+printf 'other\n' > "$TEST_ROOT/two/a.txt"
+printf 'logline\n' > "$TEST_ROOT/one/app.log"
+
+echo '[smoke] edit one/a.txt to two'
+"$SELF_DIR/bin/bed" "$TEST_ROOT/one/a.txt" >/tmp/bedit-smoke-1.$$ 2>&1 <<'EOF_SMOKE_ED1'
+1c
+two
+.
+w
+q
+EOF_SMOKE_ED1
+cat /tmp/bedit-smoke-1.$$
+
+echo '[smoke] edit one/a.txt to three'
+"$SELF_DIR/bin/bed" "$TEST_ROOT/one/a.txt" >/tmp/bedit-smoke-2.$$ 2>&1 <<'EOF_SMOKE_ED2'
+1c
+three
+.
+w
+q
+EOF_SMOKE_ED2
+cat /tmp/bedit-smoke-2.$$
+
+echo '[smoke] excluded log edit'
+"$SELF_DIR/bin/bed" "$TEST_ROOT/one/app.log" >/tmp/bedit-smoke-3.$$ 2>&1 <<'EOF_SMOKE_ED3'
+1c
+logline2
+.
+w
+q
+EOF_SMOKE_ED3
+cat /tmp/bedit-smoke-3.$$
+
+echo '[smoke] history all'
+"$SELF_DIR/bin/bedit" -h
+
+echo '[smoke] history file'
+"$SELF_DIR/bin/bedit" -h a.txt
+
+echo '[smoke] get latest backup'
+"$SELF_DIR/bin/bedit" -g "$TEST_ROOT/one/a.txt"
+
+echo '[smoke] get explicit backup rev 1'
+"$SELF_DIR/bin/bedit" -gb "$TEST_ROOT/one/a.txt" 1
+
+echo '[smoke] get explicit diff rev 2'
+"$SELF_DIR/bin/bedit" -gd "$TEST_ROOT/one/a.txt" 2
+
+echo '[smoke] get rendered rev 2'
+"$SELF_DIR/bin/bedit" -gbd "$TEST_ROOT/one/a.txt" 2
+
+echo '[smoke] grouped search all revs'
+"$SELF_DIR/bin/bedit" -s one
+
+echo '[smoke] grouped search file all revs'
+"$SELF_DIR/bin/bedit" -s "$TEST_ROOT/one/a.txt" three
+
+echo '[smoke] where'
+"$SELF_DIR/bin/bedit" -w a.txt
+
+echo '[smoke] diff 1 2'
+"$SELF_DIR/bin/bedit" -d "$TEST_ROOT/one/a.txt" 1 2
+
+echo '[smoke] restore backup rev 1'
+"$SELF_DIR/bin/bedit" -rb "$TEST_ROOT/one/a.txt" 1
+
+echo '[smoke] file after restore backup'
+cat "$TEST_ROOT/one/a.txt"
+
+echo '[smoke] restore rendered rev 2'
+"$SELF_DIR/bin/bedit" -rbd "$TEST_ROOT/one/a.txt" 2
+
+echo '[smoke] file after restore rendered'
+cat "$TEST_ROOT/one/a.txt"
+
+echo '[smoke] ensure app.log absent'
+find "$TEST_STORE" -type f | grep 'app.log' && exit 1 || true
+
+echo '[smoke] filesystem contents before cleanup'
+find "$TEST_ROOT"
+
+rm -f /tmp/bedit-smoke-1.$$ /tmp/bedit-smoke-2.$$ /tmp/bedit-smoke-3.$$
+rm -rf "$TEST_ROOT"
+echo '[smoke] complete'

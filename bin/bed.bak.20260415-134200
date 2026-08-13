@@ -1,0 +1,89 @@
+#!/usr/bin/env perl
+use strict; use warnings;
+use Cwd qw(getcwd);
+use File::Basename qw(dirname basename);
+use File::Path qw(make_path);
+
+my $SEP='::_::';
+
+sub home {
+  return $ENV{BEDIT_HOME} if defined $ENV{BEDIT_HOME} && $ENV{BEDIT_HOME} ne '';
+  return "$ENV{HOME}/bedit";
+}
+
+my $ROOT = home();
+
+my %C = (
+  Access  => "$ROOT/access",
+  Backups => "$ROOT/backups",
+  Edits   => "$ROOT/edits",
+);
+
+for my $d (values %C) { make_path($d) unless -d $d; }
+
+sub key {
+  my $b=shift;
+  $b =~ s{^/}{};
+  $b =~ s{/+}{_}g;
+  return $b||'root';
+}
+
+sub latest_rev {
+  my ($k,$l)=@_;
+  my $m=0;
+  opendir(my $dh,$C{Backups}) or return 0;
+  while(my $f=readdir($dh)){
+    next unless $f =~ /^(.*?)\Q$SEP\E(.*?)\Q$SEP\E(\d+)\Q$SEP\Eb$/;
+    $m=$3 if $1 eq $k && $2 eq $l && $3>$m;
+  }
+  return $m;
+}
+
+sub backup_path { "$C{Backups}/$_[0]$SEP$_[1]$SEP$_[2]$SEP"."b" }
+sub diff_path   { "$C{Edits}/$_[0]$SEP$_[1]$SEP$_[2]$SEP"."d" }
+
+sub write_rev {
+  my ($full,$b,$l,$src,$diff)=@_;
+  my $k=key($b);
+  my $r=latest_rev($k,$l)+1;
+
+  open(my $a,'>',"$C{Access}/$k$SEP$l$SEP$r$SEP"."a") or die;
+  print $a time()."\t$full\n";
+  close $a;
+
+  system('cp',$src,backup_path($k,$l,$r))==0 or die;
+
+  if(length $diff){
+    open(my $d,'>',diff_path($k,$l,$r)) or die;
+    print $d $diff;
+    close $d;
+  }
+
+  return $r;
+}
+
+# ---- main ----
+
+my $file = $ARGV[0] or die "file required\n";
+
+my $full = ($file =~ m{^/}) ? $file : getcwd()."/$file";
+my $b = dirname($full);
+my $l = basename($full);
+
+my $tmp = "$ROOT/.before-$$-$l";
+
+system('cp',$full,$tmp)==0 or die "snapshot failed\n";
+
+system($ENV{BEDIT_EDITOR}||$ENV{EDITOR}||'vi',$full);
+
+my $diff = `diff -u "$tmp" "$full"`;
+die "diff failed\n" if ($? >> 8) > 1;
+
+if(length $diff){
+  my $r = write_rev($full,$b,$l,$tmp,$diff);
+  print "accessed and edited $l, revision $r\n";
+} else {
+  print "accessed but didn't edit $l\n";
+}
+
+unlink $tmp;

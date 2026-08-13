@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+
+set -u
+
+echo "[install] installing bedit"
+
+cp bin/bedit /usr/local/bin/bedit
+
+if [ -d man ]; then
+  cp -r man/* /usr/local/share/man/
+  echo "[install] man pages installed"
+fi
+
+echo "[install] done"

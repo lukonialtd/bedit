@@ -1,0 +1,121 @@
+#!/usr/bin/env perl
+use strict; use warnings;
+use File::Path qw(make_path);
+use Cwd qw(getcwd);
+use File::Basename qw(dirname basename);
+
+my $SEP='::_::';
+
+sub home {
+  return $ENV{BEDIT_HOME} if defined $ENV{BEDIT_HOME} && $ENV{BEDIT_HOME} ne '';
+  return "$ENV{HOME}/bedit" if $ENV{HOME};
+  die "no home\n";
+}
+
+my $ROOT = home();
+
+my %C = (
+  Access  => "$ROOT/access",
+  Backups => "$ROOT/backups",
+  Edits   => "$ROOT/edits",
+);
+
+for my $d (values %C) { make_path($d) unless -d $d; }
+
+sub res {
+  my ($a)=@_;
+  die "no file\n" unless $a;
+  my $f = ($a =~ m{^/}) ? $a : getcwd()."/$a";
+  my $b = dirname($f);
+  my $l = basename($f);
+  return ($f,$b,$l);
+}
+
+sub key {
+  my $b=shift;
+  $b =~ s{^/}{};
+  $b =~ s{/+}{_}g;
+  return $b||'root';
+}
+
+sub latest_rev {
+  my ($k,$l)=@_;
+  my $m=0;
+  opendir(my $dh,$C{Backups}) or return 0;
+  while(my $f=readdir($dh)){
+    next unless $f =~ /^(.*?)\Q$SEP\E(.*?)\Q$SEP\E(\d+)\Q$SEP\Eb$/;
+    $m=$3 if $1 eq $k && $2 eq $l && $3>$m;
+  }
+  return $m;
+}
+
+sub backup_path { "$C{Backups}/$_[0]$SEP$_[1]$SEP$_[2]$SEP"."b" }
+
+sub readf {
+  open(my $fh,'<',$_[0]) or die;
+  local $/=undef;
+  my $t=<$fh>;
+  close $fh;
+  return $t;
+}
+
+sub write_rev {
+  my ($full,$b,$l,$src)=@_;
+  my $k=key($b);
+  my $r=latest_rev($k,$l)+1;
+
+  make_path($C{Access});
+  open(my $a,'>',"$C{Access}/$k$SEP$l$SEP$r$SEP"."a") or die;
+  print $a time()."\t$full\n";
+  close $a;
+
+  make_path($C{Backups});
+  system('cp',$src,backup_path($k,$l,$r))==0 or die;
+
+  return $r;
+}
+
+sub cmd_history {
+  opendir(my $dh,$C{Access}) or die;
+  print "REV FILE\n";
+  while(my $f=readdir($dh)){
+    next unless $f =~ /^(.*?)\Q$SEP\E(.*?)\Q$SEP\E(\d+)/;
+    my ($t,$p)=split(/\t/,readf("$C{Access}/$f"));
+    print "$3 $p\n" if $p;
+  }
+}
+
+sub cmd_get {
+  my ($file,$rev)=@_;
+  my ($full,$b,$l)=res($file);
+  my $k=key($b);
+  $rev ||= latest_rev($k,$l);
+  print readf(backup_path($k,$l,$rev));
+}
+
+sub usage {
+  print "bedit -g FILE [REV]\n";
+  exit;
+}
+
+my @a=@ARGV;
+usage() unless @a;
+
+if($a[0] eq '-h'){ cmd_history(); exit }
+if($a[0] =~ /^-g/){ cmd_get($a[1],$a[2]); exit }
+
+# EDIT MODE
+my ($f,$b,$l)=res($a[0]);
+
+# 🔥 FIX: force BEDIT_HOME snapshot location
+my $tmp = $ENV{BEDIT_HOME} ? "$ENV{BEDIT_HOME}/.before-$$-$l" : "$ROOT/.before-$$-$l";
+
+system('cp',$f,$tmp)==0 or die "snapshot failed\n";
+
+system($ENV{EDITOR}||'vi',$f)==0 or die "edit failed\n";
+
+my $r = write_rev($f,$b,$l,$tmp);
+
+print "accessed and edited $l, revision $r\n";
+
+unlink $tmp;

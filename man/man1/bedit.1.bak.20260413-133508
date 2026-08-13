@@ -1,0 +1,131 @@
+.TH BEDIT 1 "2026-04-13" "bedit v10.1.0" "User Commands"
+.SH NAME
+bedit \- inspect and interact with the bedit repository
+.SH SYNOPSIS
+.B bedit
+.B -h
+.RI [ FILE ]
+.br
+.B bedit
+.B -g
+.I FILE REV
+.br
+.B bedit
+.B -s
+.I TERM
+.br
+.B bedit
+.B -s
+.I FILE TERM
+.br
+.B bedit
+.B -w
+.I FILE
+.br
+.B bedit
+.B -d
+.I FILE REV
+.br
+.B bedit
+.B -d
+.I FILE REV1 REV2
+.br
+.B bedit
+.B -r
+.I FILE REV
+.br
+.B bedit
+.B --help
+.SH DESCRIPTION
+.B bedit
+reads the repository written by the tracked editor shims. The repository stores
+access records, saved revision payloads, unified diffs, and per-directory link
+metadata under
+.IR ~/bedit
+by default.
+.PP
+The repository root can be redirected by exporting
+.BR BEDIT_HOME .
+When
+.B BEDIT_HOME
+is set,
+.B bedit
+uses
+.I $BEDIT_HOME/.bedit
+as the rc file and
+.I $BEDIT_HOME/bedit
+as the default repository tree. This is intended for isolated tests and temporary
+sandboxes.
+.SH COMMANDS
+.TP
+.BI "-h [FILE]"
+Show history. With no file, print all tracked access entries in newest-first order.
+With a file, print that file's revision history in revision order.
+.TP
+.BI "-g FILE REV"
+Print the stored payload for revision
+.IR REV .
+.TP
+.BI "-s TERM"
+Search currently tracked files for
+.IR TERM .
+.TP
+.BI "-s FILE TERM"
+Search a single tracked file for
+.IR TERM .
+.TP
+.BI "-w FILE"
+Show tracked paths that match the supplied leaf name or absolute path.
+.TP
+.BI "-d FILE REV"
+Diff revision
+.I REV-1
+against revision
+.IR REV .
+.TP
+.BI "-d FILE REV1 REV2"
+Diff two explicit revisions.
+.TP
+.BI "-r FILE REV"
+Restore
+.I FILE
+to revision
+.I REV
+and record that restore as a new repository revision.
+.TP
+.B --help
+Print a compact usage summary.
+.SH FILES
+.TP
+.I ~/.bedit
+Optional rc file. Recognised keys include
+.BR Access ,
+.BR Backups ,
+.BR Edits ,
+.BR Dirs ,
+.BR ColorDiff ,
+.BR DiffTailLines ,
+and
+.BR exclude .
+.TP
+.I ~/bedit/access
+Access metadata records.
+.TP
+.I ~/bedit/backups
+Stored revision payloads.
+.TP
+.I ~/bedit/edits
+Unified diff payloads.
+.TP
+.I ~/bedit/dirs
+Per-directory symlink and branch metadata.
+.SH EXIT STATUS
+.B bedit
+returns non-zero on invalid usage, missing revisions, missing files, restore failures,
+or repository I/O errors.
+.SH SEE ALSO
+.BR bed (1),
+.BR bvi (1),
+.BR bnano (1),
+.BR bemacs (1),
+.BR bpico (1)

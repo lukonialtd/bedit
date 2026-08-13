@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+
+set -u
+
+BEDIT_HOME="${BEDIT_HOME:-$HOME/bedit}"
+
+ACCESS="$BEDIT_HOME/access"
+BACKUPS="$BEDIT_HOME/backups"
+EDITS="$BEDIT_HOME/edits"
+DIRS="$BEDIT_HOME/dirs"
+
+mkdir -p "$ACCESS" "$BACKUPS" "$EDITS" "$DIRS"
+
+usage() {
+  echo "bedit -r|-g|-s|-w|-d|-h"
+}
+
+cmd="${1:-}"
+
+case "$cmd" in
+  -r)
+    file="$2"
+    rev="${3:-latest}"
+    echo "[restore] $file rev=$rev"
+    ;;
+  -g)
+    file="$2"
+    echo "[get] $file"
+    ;;
+  -s)
+    file="$2"
+    term="$3"
+    echo "[search] $file term=$term"
+    ;;
+  -w)
+    file="$2"
+    echo "[where] $file"
+    ;;
+  -d)
+    file="$2"
+    r1="$3"
+    r2="$4"
+    echo "[diff] $file $r1 $r2"
+    ;;
+  -h)
+    file="${2:-}"
+    echo "[history] $file"
+    ;;
+  *)
+    usage
+    ;;
+esac

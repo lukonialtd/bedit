@@ -1,0 +1,427 @@
+#!/usr/bin/env perl
+use strict; use warnings;
+use File::Path qw(make_path);
+use Cwd qw(abs_path getcwd);
+use File::Basename qw(dirname basename);
+use POSIX qw(strftime);
+
+my $SEP='::_::';
+my $WRAPPER='bvi';
+my $EDITOR='vi';
+
+sub home {
+  return $ENV{BEDIT_HOME} if defined $ENV{BEDIT_HOME} && $ENV{BEDIT_HOME} ne '';
+  return '/root/bedit' if $> == 0;
+  if ($ENV{HOME} && $ENV{HOME} ne '') { return "$ENV{HOME}/bedit"; }
+  my @pw = getpwuid($<);
+  return "$pw[7]/bedit" if @pw;
+  die "no home\n";
+}
+
+sub user_home {
+  return '/root' if $> == 0;
+  return $ENV{HOME} if $ENV{HOME};
+  my @pw = getpwuid($<);
+  return $pw[7] if @pw;
+  die "no user home\n";
+}
+
+my $ROOT = home();
+my $USER_HOME = user_home();
+my $RC = "$USER_HOME/.bedit";
+
+my %C = (
+  Access => "$ROOT/access",
+  Backups => "$ROOT/backups",
+  Edits => "$ROOT/edits",
+  Dirs => "$ROOT/dirs",
+  keepBackupIfNoEdit => 1,
+  ColorDiff => 1,
+  DiffTailLines => 20,
+  exclude => '*.log,*::_::a,*::_::b,*::_::d',
+);
+
+if (-f $RC) {
+  open(my $fh, '<', $RC) or die "cannot open $RC\n";
+  while (<$fh>) {
+    chomp;
+    next if /^\s*#/ || /^\s*$/;
+    next unless /^\s*([A-Za-z]\w*)\s*=\s*(.*?)\s*$/;
+    my ($k, $v) = ($1, $2);
+    $v =~ s{^~}{$USER_HOME};
+    $C{$k} = $v;
+  }
+  close($fh);
+}
+
+for my $d ($C{Access}, $C{Backups}, $C{Edits}, $C{Dirs}) {
+  make_path($d) unless -d $d;
+}
+
+sub res {
+  my ($a) = @_;
+  die "no file\n" unless defined $a && $a ne '';
+  my $f = ($a =~ m{^/}) ? $a : getcwd() . "/$a";
+  my $b = dirname($f);
+  my $l = basename($f);
+  my $r = abs_path($b);
+  $b = $r if defined $r;
+  return ("$b/$l", $b, $l);
+}
+
+sub key {
+  my $b = shift;
+  $b =~ s{^/}{};
+  $b =~ s{/+}{_}g;
+  $b =~ s{[^A-Za-z0-9._-]}{_}g;
+  return $b eq '' ? 'root' : $b;
+}
+
+sub parse_access_file {
+  my ($f) = @_;
+  open(my $fh, '<', $f) or return;
+  my $line = <$fh>;
+  close($fh);
+  chomp($line) if defined $line;
+  return split(/\t|\0+/, ($line // ''), 4);
+}
+
+sub latest_rev {
+  my ($k, $l) = @_;
+  my $m = 0;
+  opendir(my $dh, $C{Backups}) or return 0;
+  while (my $f = readdir($dh)) {
+    next unless $f =~ /^(.*?)\Q$SEP\E(.*?)\Q$SEP\E(\d+)\Q$SEP\Eb$/;
+    $m = $3 if $1 eq $k && $2 eq $l && $3 > $m;
+  }
+  closedir($dh);
+  return $m;
+}
+
+sub meta {
+  my ($k, $b) = @_;
+  my $d = "$C{Dirs}/$k";
+  make_path($d) unless -d $d;
+  open(my $fh, '>', "$d/.branch") or die "cannot write branch meta\n";
+  print $fh "$b\n";
+  close($fh);
+}
+
+sub linki {
+  my ($kind, $k, $l, $r, $p) = @_;
+  my $d = "$C{Dirs}/$k";
+  make_path($d) unless -d $d;
+  my $ln = "$d/$l$SEP$r$SEP$kind";
+  unlink $ln if -e $ln || -l $ln;
+  symlink($p, $ln);
+}
+
+sub diffu {
+  my ($l, $r, $ll, $rl) = @_;
+  my $t = qx(diff -u -- "$l" "$r");
+  my $s = $? >> 8;
+  die "diff failed\n" if $s > 1;
+  $t =~ s{^\Q--- $l\E}{--- $ll}m;
+  $t =~ s{^\Q\+\+\+ $r\E}{+++ $rl}m;
+  return $t;
+}
+
+sub color {
+  my ($x) = @_;
+  return $x unless $C{ColorDiff} && -t STDOUT;
+  return "\e[32m$x\e[0m" if $x =~ /^\+/ && $x !~ /^\+\+\+/;
+  return "\e[31m$x\e[0m" if $x =~ /^-/ && $x !~ /^---/;
+  return "\e[36m$x\e[0m" if $x =~ /^@@/;
+  return $x;
+}
+
+sub dtail {
+  my ($d) = @_;
+  my @l = split /\n/, $d;
+  my $n = $C{DiffTailLines};
+  $n = 20 unless defined $n && $n =~ /^\d+$/;
+  @l = @l[-$n .. -1] if @l > $n;
+  print color($_), "\n" for @l;
+}
+
+sub excluded {
+  my ($path, $leaf) = @_;
+  my @p = grep { $_ ne '' } split(/\s*,\s*/, ($C{exclude} // ''));
+  for my $pat (@p) {
+    my $re = quotemeta($pat);
+    $re =~ s/\\\*/.*/g;
+    return 1 if $path =~ /^$re$/ || $leaf =~ /^$re$/;
+  }
+  return 0;
+}
+
+sub revision_backup_path {
+  my ($k, $l, $r) = @_;
+  return "$C{Backups}/$k$SEP$l$SEP$r$SEP" . 'b';
+}
+
+sub revision_diff_path {
+  my ($k, $l, $r) = @_;
+  return "$C{Edits}/$k$SEP$l$SEP$r$SEP" . 'd';
+}
+
+sub write_revision_from_source {
+  my ($full, $b, $l, $editor, $source_path, $diff_text) = @_;
+  my $k = key($b);
+  meta($k, $b);
+  my $r = latest_rev($k, $l) + 1;
+  my $t = time();
+  my $stamp = strftime('%Y-%m-%d %H:%M:%S %z', gmtime($t));
+
+  my $a = "$C{Access}/$k$SEP$l$SEP$r$SEP" . 'a';
+  open(my $af, '>', $a) or die "cannot write access record\n";
+  print $af "$t\t$stamp\t$full\t$editor\n";
+  close($af);
+  linki('a', $k, $l, $r, $a);
+
+  my $bp = revision_backup_path($k, $l, $r);
+  system('cp', '--', $source_path, $bp) == 0 or die "backup failed to $bp\n";
+  linki('b', $k, $l, $r, $bp);
+
+  if (defined $diff_text && length($diff_text)) {
+    my $df = revision_diff_path($k, $l, $r);
+    open(my $fh, '>', $df) or die "cannot write diff record\n";
+    print $fh $diff_text;
+    close($fh);
+    linki('d', $k, $l, $r, $df);
+  }
+
+  return $r;
+}
+
+sub all_access_rows {
+  opendir(my $dh, $C{Access}) or return ();
+  my @rows;
+  while (my $f = readdir($dh)) {
+    next unless $f =~ /^(.*?)\Q$SEP\E(.*?)\Q$SEP\E(\d+)\Q$SEP\Ea$/;
+    my ($epoch, $stamp, $path, $editor) = parse_access_file("$C{Access}/$f");
+    next unless defined $path && $path ne '';
+    push @rows, {
+      key => $1,
+      leaf => $2,
+      rev => int($3),
+      epoch => int($epoch || 0),
+      stamp => ($stamp // ''),
+      path => $path,
+      editor => ($editor // ''),
+    };
+  }
+  closedir($dh);
+  return @rows;
+}
+
+sub matching_rows_for_query {
+  my ($q) = @_;
+  my @rows = all_access_rows();
+  return @rows unless defined $q && $q ne '';
+
+  if ($q =~ m{^/}) {
+    my ($full) = res($q);
+    @rows = grep { $_->{path} eq $full } @rows;
+  } else {
+    @rows = grep { $_->{leaf} eq $q } @rows;
+  }
+  return @rows;
+}
+
+sub resolve_file_target {
+  my ($q) = @_;
+  die "no file\n" unless defined $q && $q ne '';
+  return res($q) if $q =~ m{^/};
+  my @rows = sort { $b->{epoch} <=> $a->{epoch} } matching_rows_for_query($q);
+  return @rows ? res($rows[0]{path}) : res($q);
+}
+
+sub cmd_history {
+  my ($q) = @_;
+  my @rows = matching_rows_for_query($q);
+  @rows = sort {
+    $a->{path} cmp $b->{path} || $b->{rev} <=> $a->{rev} || $b->{epoch} <=> $a->{epoch}
+  } @rows;
+  print "REV  TIMESTAMP                  FILE\n---- -------------------------  ----\n";
+  for my $row (@rows) {
+    printf "%-4s %-25s %s\n", $row->{rev}, $row->{stamp}, $row->{path};
+  }
+}
+
+sub cmd_get {
+  my ($q, $r) = @_;
+  die "usage: bedit -g FILE [REV]\n" unless defined $q && $q ne '';
+  my ($f, $b, $l) = resolve_file_target($q);
+  my $k = key($b);
+  $r = latest_rev($k, $l) unless defined $r && $r ne '';
+  die "Revision not found\n" unless defined $r && $r =~ /^\d+$/ && $r >= 1;
+  my $bp = revision_backup_path($k, $l, $r);
+  open(my $fh, '<', $bp) or die "Revision not found\n";
+  print while <$fh>;
+  close($fh);
+}
+
+sub cmd_search {
+  my ($file, $needle) = @_;
+  die "usage: bedit -s TERM\n       bedit -s FILE TERM\n" unless defined $needle && $needle ne '';
+
+  my @rows = matching_rows_for_query($file);
+  my %seen_rev;
+  my %out;
+
+  for my $row (@rows) {
+    my $id = join("\0", $row->{path}, $row->{rev});
+    next if $seen_rev{$id}++;
+    my $bp = revision_backup_path($row->{key}, $row->{leaf}, $row->{rev});
+    next unless -f $bp;
+    open(my $fh, '<', $bp) or next;
+    my $line_no = 0;
+    while (my $line = <$fh>) {
+      $line_no++;
+      next if index($line, $needle) < 0;
+      chomp $line;
+      push @{ $out{$row->{path}}{$row->{rev}} }, [$line_no, $line];
+    }
+    close($fh);
+  }
+
+  for my $path (sort keys %out) {
+    print "FILE: $path\n";
+    for my $rev (sort { $a <=> $b } keys %{ $out{$path} }) {
+      print "  rev $rev:\n";
+      for my $hit (@{ $out{$path}{$rev} }) {
+        print "    $hit->[0]: $hit->[1]\n";
+      }
+    }
+    print "\n";
+  }
+}
+
+sub cmd_where {
+  my ($q) = @_;
+  die "usage: bedit -w FILE\n" unless defined $q && $q ne '';
+  my @rows = matching_rows_for_query($q);
+  my %seen;
+  my @paths = sort grep { !$seen{$_}++ } map { $_->{path} } @rows;
+  print "$_\n" for @paths;
+}
+
+sub cmd_diff {
+  my ($q, $r1, $r2) = @_;
+  die "usage: bedit -d FILE REV1 REV2\n" unless defined $q && defined $r1 && defined $r2;
+  die "usage: bedit -d FILE REV1 REV2\n" unless $r1 =~ /^\d+$/ && $r2 =~ /^\d+$/;
+  my ($f, $b, $l) = resolve_file_target($q);
+  my $k = key($b);
+  my $left = revision_backup_path($k, $l, $r1);
+  my $right = revision_backup_path($k, $l, $r2);
+  die "Revision not found\n" unless -f $left && -f $right;
+  my $t = diffu($left, $right, "$f\@$r1", "$f\@$r2");
+  print color($_), "\n" for split /\n/, $t;
+}
+
+sub cmd_restore {
+  my ($q, $r) = @_;
+  die "usage: bedit -r FILE [REV]\n" unless defined $q && $q ne '';
+  my ($f, $b, $l) = resolve_file_target($q);
+  my $k = key($b);
+  $r = latest_rev($k, $l) unless defined $r && $r ne '';
+  die "Revision not found\n" unless defined $r && $r =~ /^\d+$/ && $r >= 1;
+  my $src = revision_backup_path($k, $l, $r);
+  die "Revision not found\n" unless -f $src;
+  die "Target file not found\n" unless -e $f;
+
+  my $tmp = "$ROOT/.restore-before-$$-" . basename($f);
+  system('cp', '--', $f, $tmp) == 0 or die "cannot snapshot current file\n";
+  system('cp', '--', $src, $f) == 0 or die "restore failed\n";
+  my $d = diffu($tmp, $f, "$f\@before_restore", "$f\@$r.restored");
+  my $nr = write_revision_from_source($f, $b, $l, 'restore', $f, $d);
+  unlink $tmp if -e $tmp;
+  print "restored $f to rev $r as new rev $nr\n";
+}
+
+sub usage_text {
+  return join("",
+    "bedit -r FILE [REV]\n",
+    "bedit -g FILE [REV]\n",
+    "bedit -s TERM\n",
+    "bedit -s FILE TERM\n",
+    "bedit -w FILE\n",
+    "bedit -d FILE REV1 REV2\n",
+    "bedit -h [FILE]\n",
+    "bedit --help\n",
+  );
+}
+
+if ($WRAPPER eq 'bedit') {
+  my @args = grep { $_ ne '--' } @ARGV;
+  die usage_text() unless @args;
+
+  if ($args[0] eq '--help' || $args[0] eq '-?') {
+    print usage_text();
+    exit;
+  }
+  if ($args[0] eq '-h' || $args[0] eq '-history') {
+    cmd_history($args[1]);
+    exit;
+  }
+  if ($args[0] eq '-r' || $args[0] eq '-restore') {
+    cmd_restore($args[1], $args[2]);
+    exit;
+  }
+  if ($args[0] eq '-g' || $args[0] eq '-get') {
+    cmd_get($args[1], $args[2]);
+    exit;
+  }
+  if ($args[0] eq '-s' || $args[0] eq '-search') {
+    if (@args == 2) { cmd_search(undef, $args[1]); exit; }
+    if (@args == 3) { cmd_search($args[1], $args[2]); exit; }
+    die usage_text();
+  }
+  if ($args[0] eq '-w' || $args[0] eq '-where') {
+    cmd_where($args[1]);
+    exit;
+  }
+  if ($args[0] eq '-d' || $args[0] eq '-diff' || $args[0] eq '-dif') {
+    cmd_diff($args[1], $args[2], $args[3]);
+    exit;
+  }
+  die usage_text();
+}
+
+my @files = @ARGV;
+die "$WRAPPER takes file targets only; use bedit for repo commands\n" unless @files;
+for (@files) {
+  die "$WRAPPER takes file targets only; use bedit for repo commands\n" if /^-/;
+}
+
+my @tracked;
+my @all;
+my $editor_cmd = $ENV{BEDIT_EDITOR} || $EDITOR;
+for my $arg (@files) {
+  my ($f, $b, $l) = res($arg);
+  push @all, $f;
+  next if excluded($f, $l);
+  if (!-e $f) {
+    open(my $fh, '>', $f) or die "cannot create $f\n";
+    close($fh);
+  }
+  my $tmp = "$ROOT/.before-$$-$l";
+  system('cp', '--', $f, $tmp) == 0 or die "cannot snapshot\n";
+  push @tracked, [$f, $b, $l, $tmp];
+}
+
+system($editor_cmd, @all) == 0 or die "Editor failed\n";
+
+for my $t (@tracked) {
+  my ($f, $b, $l, $tmp) = @$t;
+  my $d = diffu($tmp, $f, $tmp, $f);
+  if (length($d)) {
+    dtail($d);
+    my $r = write_revision_from_source($f, $b, $l, $EDITOR, $tmp, $d);
+    print "accessed and edited $l, revision $r\n";
+  } else {
+    print "accessed but didn't edit $l\n";
+  }
+  unlink $tmp if -e $tmp;
+}

@@ -1,0 +1,156 @@
+[smoke] verify command resolution
+[smoke] edit one/a.txt to two
+4
+4
+--- /tmp/bedit-v10.1.6.2g69Dy/repo/.watch-base-3441926-1-a.txt	2026-04-16 21:50:34.659787423 +0000
++++ /tmp/bedit-v10.1.6.2g69Dy/one/a.txt	2026-04-16 21:50:34.662787398 +0000
+@@ -1 +1 @@
+-one
++two
+bedit: accessed and edited a.txt, revision 1
+[smoke] edit one/a.txt to three
+4
+6
+--- /tmp/bedit-v10.1.6.2g69Dy/repo/.watch-base-3441951-1-a.txt	2026-04-16 21:50:34.958784952 +0000
++++ /tmp/bedit-v10.1.6.2g69Dy/one/a.txt	2026-04-16 21:50:34.961784927 +0000
+@@ -1 +1 @@
+-two
++three
+bedit: accessed and edited a.txt, revision 2
+[smoke] excluded log edit
+8
+9
+[smoke] history all
+[38;5;33mREV[0m  [38;5;33mFILE                               [0m  [38;5;33mWHEN        [0m  [38;5;33mEDITOR[0m  [38;5;33mUSER[0m  [38;5;33mTAG[0m
+  2  /tmp/bedit-v10.1.6.2g69Dy/one/a.txt  Apr 16 21:50  ed      root     
+  1  /tmp/bedit-v10.1.6.2g69Dy/one/a.txt  Apr 16 21:50  ed      root     
+[smoke] history file
+[38;5;33mREV[0m  [38;5;33mFILE                                     [0m  [38;5;33mWHEN        [0m  [38;5;33mEDITOR[0m  [38;5;33mUSER[0m  [38;5;33mTAG[0m
+  2  other /tmp/bedit-v10.1.6.2g69Dy/one/a.txt  Apr 16 21:50  ed      root     
+  1  other /tmp/bedit-v10.1.6.2g69Dy/one/a.txt  Apr 16 21:50  ed      root     
+[smoke] get latest backup
+FILE: /tmp/bedit-v10.1.6.2g69Dy/one/a.txt
+REV: 2 (latest)
+TYPE: backup
+
+two
+[smoke] get explicit backup rev 1
+FILE: /tmp/bedit-v10.1.6.2g69Dy/one/a.txt
+REV: 1
+TYPE: backup
+
+one
+[smoke] get explicit diff rev 2
+FILE: /tmp/bedit-v10.1.6.2g69Dy/one/a.txt
+REV: 2
+TYPE: diff
+
+--- /tmp/bedit-v10.1.6.2g69Dy/repo/.watch-base-3441951-1-a.txt	2026-04-16 21:50:34.958784952 +0000
++++ /tmp/bedit-v10.1.6.2g69Dy/one/a.txt	2026-04-16 21:50:34.961784927 +0000
+@@ -1 +1 @@
+-two
++three
+[smoke] get rendered rev 2
+FILE: /tmp/bedit-v10.1.6.2g69Dy/one/a.txt
+REV: 2
+TYPE: rendered
+
+three
+[smoke] grouped search all revs
+FILE: /tmp/bedit-v10.1.6.2g69Dy/one/a.txt
+  rev 1 backup:
+    1: one
+  rev 1 diff:
+    2: +++ /tmp/bedit-v10.1.6.2g69Dy/one/a.txt	2026-04-16 21:50:34.662787398 +0000
+    4: -one
+  rev 2 diff:
+    2: +++ /tmp/bedit-v10.1.6.2g69Dy/one/a.txt	2026-04-16 21:50:34.961784927 +0000
+
+[smoke] grouped search file all revs
+FILE: /tmp/bedit-v10.1.6.2g69Dy/one/a.txt
+  rev 2 diff:
+    5: +three
+
+[smoke] where
+/tmp/bedit-v10.1.6.2g69Dy/one/a.txt
+[smoke] diff 1 2
+--- /tmp/bedit-v10.1.6.2g69Dy/one/a.txt@1	2026-04-16 21:50:34.918785282 +0000
++++ /tmp/bedit-v10.1.6.2g69Dy/repo/backups/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::2::_::b	2026-04-16 21:50:35.218782803 +0000
+@@ -1 +1 @@
+-one
++two
+[smoke] restore backup rev 1
+restored /tmp/bedit-v10.1.6.2g69Dy/one/a.txt from rev 1 as new rev 3
+[smoke] restore rendered rev 2
+restored /tmp/bedit-v10.1.6.2g69Dy/one/a.txt from rev 2 as new rev 4
+[smoke] ensure app.log absent from repo
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/.branch
+/tmp/bedit-v10.1.6.2g69Dy/repo/backups/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::4::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/backups/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::2::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/backups/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::1::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/backups/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::3::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/access/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::4::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/access/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::3::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/access/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::1::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/access/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::2::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/edits/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::3::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/edits/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::4::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/edits/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::2::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/edits/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::1::_::d
+[smoke] filesystem contents before cleanup
+/tmp/bedit-v10.1.6.2g69Dy
+/tmp/bedit-v10.1.6.2g69Dy/repo
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::2::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::3::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::1::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::2::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::4::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::1::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::4::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::1::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::3::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/.branch
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::2::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::3::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/dirs/tmp_bedit-v10.1.6.2g69Dy_one/a.txt::_::4::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/backups
+/tmp/bedit-v10.1.6.2g69Dy/repo/backups/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::4::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/backups/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::2::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/backups/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::1::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/backups/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::3::_::b
+/tmp/bedit-v10.1.6.2g69Dy/repo/access
+/tmp/bedit-v10.1.6.2g69Dy/repo/access/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::4::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/access/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::3::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/access/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::1::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/access/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::2::_::a
+/tmp/bedit-v10.1.6.2g69Dy/repo/edits
+/tmp/bedit-v10.1.6.2g69Dy/repo/edits/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::3::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/edits/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::4::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/edits/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::2::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/edits/tmp_bedit-v10.1.6.2g69Dy_one::_::a.txt::_::1::_::d
+/tmp/bedit-v10.1.6.2g69Dy/repo/tags
+/tmp/bedit-v10.1.6.2g69Dy/two
+/tmp/bedit-v10.1.6.2g69Dy/two/a.txt
+/tmp/bedit-v10.1.6.2g69Dy/tmp
+/tmp/bedit-v10.1.6.2g69Dy/tmp/edit3.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/edit2.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/search_all.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/restore_rendered.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/diff_1_2.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/get_rev2_rendered.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/get_rev1_backup.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/where.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/search_file.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/history_file.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/edit1.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/history_all.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/store_files.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/restore_backup.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/get_latest.out
+/tmp/bedit-v10.1.6.2g69Dy/tmp/get_rev2_diff.out
+/tmp/bedit-v10.1.6.2g69Dy/one
+/tmp/bedit-v10.1.6.2g69Dy/one/a.txt
+/tmp/bedit-v10.1.6.2g69Dy/one/app.log
+[smoke] complete

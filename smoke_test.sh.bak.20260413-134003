@@ -1,0 +1,116 @@
+#!/bin/sh
+set -u
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+fail() {
+  echo "[smoke] FAIL: $1" >&2
+  exit 1
+}
+
+TEST_ROOT=$(mktemp -d /tmp/bedit-v10.1.0.XXXXXX) || fail "mktemp"
+trap 'rm -rf "$TEST_ROOT"' EXIT HUP INT TERM
+
+export BEDIT_HOME="$TEST_ROOT"
+TEST_STORE="$BEDIT_HOME/bedit"
+
+cat > "$BEDIT_HOME/.bedit" <<'EOF'
+Access=~/bedit/access
+Backups=~/bedit/backups
+Edits=~/bedit/edits
+Dirs=~/bedit/dirs
+keepBackupIfNoEdit=1
+ColorDiff=0
+DiffTailLines=20
+EnableEditorLocks=0
+exclude=*.log,*::_::a,*::_::b,*::_::d
+EOF
+
+mkdir -p "$TEST_ROOT/one" "$TEST_ROOT/two" || fail "mkdir"
+printf 'one\n' > "$TEST_ROOT/one/a.txt" || fail "seed one/a.txt"
+printf 'other\n' > "$TEST_ROOT/two/a.txt" || fail "seed two/a.txt"
+printf 'logline\n' > "$TEST_ROOT/one/app.log" || fail "seed one/app.log"
+
+cat > "$TEST_ROOT/fake_editor.sh" <<'EOF'
+#!/bin/sh
+set -u
+for target in "$@"; do
+  case "$target" in
+    */one/a.txt)
+      if grep -Fx 'one' "$target" >/dev/null 2>&1; then
+        printf 'two\n' > "$target"
+      elif grep -Fx 'two' "$target" >/dev/null 2>&1; then
+        printf 'three\n' > "$target"
+      fi
+      ;;
+    */one/app.log)
+      printf 'logline2\n' > "$target"
+      ;;
+  esac
+done
+EOF
+chmod 755 "$TEST_ROOT/fake_editor.sh" || fail "chmod fake editor"
+export BEDIT_EDITOR="$TEST_ROOT/fake_editor.sh"
+
+echo '[smoke] edit one/a.txt to two'
+"$SELF_DIR/bin/bed" "$TEST_ROOT/one/a.txt" >/dev/null 2>&1 || fail "first edit"
+
+echo '[smoke] edit one/a.txt to three'
+"$SELF_DIR/bin/bed" "$TEST_ROOT/one/a.txt" >/dev/null 2>&1 || fail "second edit"
+
+echo '[smoke] excluded log edit'
+"$SELF_DIR/bin/bed" "$TEST_ROOT/one/app.log" >/dev/null 2>&1 || fail "excluded edit command"
+
+echo '[smoke] verify repo directories'
+[ -d "$TEST_STORE/access" ] || fail "missing access dir"
+[ -d "$TEST_STORE/backups" ] || fail "missing backups dir"
+[ -d "$TEST_STORE/edits" ] || fail "missing edits dir"
+[ -d "$TEST_STORE/dirs" ] || fail "missing dirs dir"
+
+echo '[smoke] history'
+"$SELF_DIR/bin/bedit" -h "$TEST_ROOT/one/a.txt" || fail "history"
+
+echo '[smoke] get rev 1'
+REV1=$("$SELF_DIR/bin/bedit" -g "$TEST_ROOT/one/a.txt" 1) || fail "get rev1"
+printf '%s
+' "$REV1"
+[ "$REV1" = "one" ] || fail "rev1 content"
+
+echo '[smoke] search all for three'
+"$SELF_DIR/bin/bedit" -s three | tee "$TEST_ROOT/search-all.txt" >/dev/null || fail "search all"
+grep -F "$TEST_ROOT/one/a.txt" "$TEST_ROOT/search-all.txt" >/dev/null || fail "search all missing path"
+
+echo '[smoke] search file for three'
+"$SELF_DIR/bin/bedit" -s "$TEST_ROOT/one/a.txt" three | tee "$TEST_ROOT/search-file.txt" >/dev/null || fail "search file"
+grep -F "$(printf '%s	1	three' "$TEST_ROOT/one/a.txt")" "$TEST_ROOT/search-file.txt" >/dev/null || fail "search file missing hit"
+
+echo '[smoke] where a.txt'
+"$SELF_DIR/bin/bedit" -w a.txt | tee "$TEST_ROOT/where.txt" >/dev/null || fail "where"
+grep -F "$TEST_ROOT/one/a.txt" "$TEST_ROOT/where.txt" >/dev/null || fail "where missing one/a.txt"
+
+echo '[smoke] diff rev 1 -> 2'
+"$SELF_DIR/bin/bedit" -d "$TEST_ROOT/one/a.txt" 1 2 | tee "$TEST_ROOT/diff.txt" >/dev/null || fail "diff"
+grep -F -- '-one' "$TEST_ROOT/diff.txt" >/dev/null || fail "diff missing old line"
+grep -F -- '+two' "$TEST_ROOT/diff.txt" >/dev/null || fail "diff missing new line"
+
+echo '[smoke] restore rev 1'
+"$SELF_DIR/bin/bedit" -r "$TEST_ROOT/one/a.txt" 1 || fail "restore"
+RESTORED=$(cat "$TEST_ROOT/one/a.txt") || fail "read restored file"
+[ "$RESTORED" = "one" ] || fail "restore content"
+
+echo '[smoke] get new latest revision after restore'
+LATEST=$("$SELF_DIR/bin/bedit" -h "$TEST_ROOT/one/a.txt" | awk 'NR>2 {rev=$1} END{print rev}') || fail "latest revision detect"
+[ -n "$LATEST" ] || fail "latest revision empty"
+LATEST_CONTENT=$("$SELF_DIR/bin/bedit" -g "$TEST_ROOT/one/a.txt" "$LATEST") || fail "get latest revision"
+printf '%s
+' "$LATEST_CONTENT"
+[ "$LATEST_CONTENT" = "one" ] || fail "latest revision content"
+
+echo '[smoke] ensure app.log absent from repo'
+if find "$TEST_STORE" -type f | grep -F 'app.log' >/dev/null 2>&1; then
+  fail "excluded log tracked"
+fi
+
+echo '[smoke] filesystem contents'
+find "$TEST_ROOT" | sort
+
+echo '[smoke] complete'

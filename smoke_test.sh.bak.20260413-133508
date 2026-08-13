@@ -1,0 +1,25 @@
+#!/bin/sh
+set -u
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+fail() {
+  echo "[smoke] FAIL: $1" >&2
+  exit 1
+}
+
+TEST_ROOT=$(mktemp -d /tmp/bedit-v10.1.0.XXXXXX) || fail "mktemp"
+trap 'rm -rf "$TEST_ROOT"' EXIT HUP INT TERM
+
+export BEDIT_HOME="$TEST_ROOT"
+TEST_STORE="$BEDIT_HOME/bedit"
+
+cat > "$BEDIT_HOME/.bedit" <<'EOF'
+Access=~/bedit/access
+Backups=~/bedit/backups
+Edits=~/bedit/edits
+Dirs=~/bedit/dirs
+keepBackupIfNoEdit=1
+ColorDiff=0
+DiffTailLines=20
+EnableEditorLocks=0
+exclude=*.log,*::_::a,*::_::b,*::_::d
