@@ -1,0 +1,59 @@
+# Bedit prompt history
+
+This file summarizes user-authored prompts and decisions relevant to the Bedit
+migration. It is intentionally not a verbatim conversation transcript.
+
+## 2026-08-13
+
+1. Establish the migration source of truth from the Rust migration handover and
+   dynamic in-editor discovery documents. Inspect the repository, tests, Perl
+   implementation, wrappers, CLI behavior, and revision format. Propose a Rust
+   architecture and staged migration, but do not modify Perl, change CLI semantics,
+   weaken tests, or attempt dynamic FD discovery. Stop for approval after analysis.
+
+2. Re-present migration stages 1–3 because they had scrolled out of view.
+
+3. Approve stages 1–3. Declare defensive preservation an intentional product rule:
+   if diff generation fails, create a backup-only revision containing the useful
+   live state and emit a clear warning. Fix the smoke suite's account-specific
+   `root` expectation without weakening it. Stop at the Stage 3 gate.
+
+4. Approve a user-local rustup installation for the `bedit` account, including
+   Cargo, Rustc, and Rustfmt. Verify versions, run Stage 3 gates, and stop before
+   Stage 4. A repeated prompt reiterated the same installation and gate request.
+
+5. Adopt mandatory TDD for all Rust work: capture missing Perl behavior at the
+   boundary, prove the baseline, write a failing Rust test, implement minimally,
+   remain green while refactoring, and document behavior that cannot be tested
+   deterministically. Do not add untested Rust behavior.
+
+6. Request Stage 4 read-only Rust CLI parity in `/opt/bedit` after reading three
+   handovers. Scope: history, get, where, search, diff, listings, streams, exit
+   codes, and color/redirection. Require strict TDD, a Perl/Rust parity matrix, full
+   initial and final gates, and no Stage 5 mutations, wrapper migration, cutover,
+   dynamic discovery, publishing, or Perl removal. The first attempt stopped because
+   the new-thread handover was absent; the request was repeated after it was added.
+
+7. Clarify that the Stage 4 baseline was green and that the smoke suite must be
+   invoked as `./smoke_test.sh`; the failed bare command was only a PATH/invocation
+   issue and must not remain a blocker. Continue Stage 4 and stop at its review gate.
+
+8. Accept Stage 4. Resolve filename behavior explicitly:
+   state-specific commands (`get`, `diff`, and future `tag`, `restore`, `goto`) are
+   strictly local-first; discovery commands (`where`, `search`) may return files
+   elsewhere with the same basename; history is local-primary with additional
+   `other /path/file` rows; multiple `-ls` operands retain Perl's global behavior.
+   Add tests/documentation, audit and clean the complete diff, rerun every gate,
+   commit Stage 4, and stop before Stage 5.
+
+9. Request that prior prompts and future prompts be kept in Git. Clarify that a
+   summarized history is preferred over verbatim transcription and that prompt
+   history should be committed with the next code commit rather than in standalone
+   prompt-only commits.
+
+10. Approve Stage 5 mutating Rust CLI parity at the accepted Stage 4 milestone.
+    Scope is tag, restore, goto, defensive live-state preservation, streams, exit
+    codes, color/redirection, and Perl-store interoperability. Require strict TDD,
+    strict local-first resolution, backup-plus-diff preservation with a warned
+    backup-only fallback, fail-closed destructive operations, focused and full
+    gates, a distinct milestone commit, no Stage 6 or wrapper cutover, and no push.

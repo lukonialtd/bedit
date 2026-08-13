@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::mutation;
 use crate::store::{Revision, Store};
 use std::collections::BTreeMap;
 use std::env;
@@ -100,7 +101,10 @@ pub fn main(mut args: Vec<String>) -> i32 {
         "-w" | "-where" => where_cmd(&store, args.get(1), &out),
         "-s" | "-search" => search(&store, &args[1..], &out),
         "-d" | "-diff" | "-dif" => diff_cmd(&store, &args[1..], &out),
+        "-tag" => tag(&store, &args[1..]),
+        "-goto" => goto(&store, &args[1..]),
         f if f.starts_with("-ls") => listing(&store, f, &args[1..], &out),
+        f if valid_restore_flag(f) => restore(&store, f, &args[1..]),
         f if valid_get_flag(f) => get(&store, f, &args[1..], &out),
         _ => Err(CliError::raw(USAGE, 2)),
     };
@@ -163,6 +167,10 @@ fn valid_get_flag(flag: &str) -> bool {
     flag.strip_prefix("-g")
         .is_some_and(|s| s.chars().all(|c| c == 'b' || c == 'd'))
 }
+fn valid_restore_flag(flag: &str) -> bool {
+    flag.strip_prefix("-r")
+        .is_some_and(|s| s.chars().all(|c| c == 'b' || c == 'd'))
+}
 
 fn canonical_candidate(query: &str) -> io::Result<PathBuf> {
     let path = Path::new(query);
@@ -208,6 +216,190 @@ fn resolve<'a>(
         return Err(CliError::local(format!("bedit: File {query} does not exist in the bedit repo. To add it to the repo, open it in an editor.")));
     }
     Ok((full, selected))
+}
+
+fn tag(store: &Store, args: &[String]) -> Result<(), CliError> {
+    const TAG_USAGE: &str = "usage: bedit -tag FILE TAG\n       bedit -tag FILE REV TAG\n";
+    if args.len() < 2 {
+        return Err(CliError::raw(TAG_USAGE, 255));
+    }
+    let rows = revisions(store)?;
+    let (path, selected) = resolve(&rows, &args[0])?;
+    let (number, words) = if args.len() >= 3 && args[1].chars().all(|c| c.is_ascii_digit()) {
+        (args[1].parse::<u64>().unwrap_or(0), &args[2..])
+    } else {
+        (
+            selected.iter().map(|r| r.number).max().unwrap_or(0),
+            &args[1..],
+        )
+    };
+    let text = words.join(" ").replace('\r', "");
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(CliError::raw(TAG_USAGE, 25));
+    }
+    let revision = selected
+        .into_iter()
+        .find(|r| r.number == number)
+        .ok_or_else(|| CliError::raw("Revision not found\n", 2))?;
+    mutation::write_tag(store, revision, text)
+        .map_err(|_| CliError::raw("cannot write tag\n", 255))?;
+    println!("bedit: tagged {} rev {}: {}", path.display(), number, text);
+    Ok(())
+}
+
+fn restore(store: &Store, flag: &str, args: &[String]) -> Result<(), CliError> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(CliError::raw(USAGE, 255));
+    }
+    let rows = revisions(store)?;
+    let (path, selected) = resolve(&rows, &args[0])?;
+    let number = match args.get(1) {
+        Some(v) => v
+            .parse::<u64>()
+            .map_err(|_| CliError::raw("Revision not found\n", 255))?,
+        None => selected.iter().map(|r| r.number).max().unwrap_or(0),
+    };
+    let revision = selected
+        .iter()
+        .find(|r| r.number == number)
+        .ok_or_else(|| CliError::raw("Revision not found\n", 2))?;
+    let suffix = &flag[2..];
+    let want_backup = suffix.is_empty() || suffix.contains('b');
+    let want_diff = suffix.contains('d');
+    let live = fs::read(&path).map_err(|_| CliError::raw("Target file not found\n", 255))?;
+    let target = match (want_backup, want_diff) {
+        (true, false) => {
+            fs::read(&revision.backup).map_err(|_| CliError::raw("Revision not found\n", 2))?
+        }
+        (true, true) => store
+            .render(revision)
+            .map_err(|_| CliError::raw("cannot apply diff\n", 255))?,
+        (false, true) => restore_diff_target(revision, &live)?,
+        _ => return Err(CliError::raw(USAGE, 255)),
+    };
+    preserve_if_needed(store, &path, &selected, &live)?;
+    mutation::replace_live(&path, &target).map_err(|_| CliError::raw("restore failed\n", 255))?;
+    let editor = match (want_backup, want_diff) {
+        (true, true) => "restore-rendered",
+        (false, true) => "restore-diff",
+        _ => "restore-backup",
+    };
+    let created = mutation::create_revision(store, &path, editor, &live, &target)
+        .map_err(|e| CliError::raw(format!("cannot preserve restored state: {e}\n"), 255))?;
+    warn_fallback(&path, created.number, created.backup_only_fallback);
+    println!(
+        "restored {} from rev {} as new rev {}",
+        path.display(),
+        number,
+        created.number
+    );
+    Ok(())
+}
+
+fn restore_diff_target(revision: &Revision, live: &[u8]) -> Result<Vec<u8>, CliError> {
+    let diff = revision
+        .diff
+        .as_ref()
+        .ok_or_else(|| CliError::raw("Diff not found\n", 2))?;
+    let backup =
+        fs::read(&revision.backup).map_err(|_| CliError::raw("Revision not found\n", 2))?;
+    if live != backup {
+        print!(
+            "WARNING: current file differs from revision {} backup. Apply diff anyway? [y/N] ",
+            revision.number
+        );
+        use std::io::Write;
+        io::stdout().flush().ok();
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer).ok();
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Err(CliError::raw("Aborted\n", 255));
+        }
+    }
+    let temporary = revision
+        .backup
+        .parent()
+        .unwrap()
+        .join(format!(".rust-restore-diff-{}", std::process::id()));
+    fs::write(&temporary, live).map_err(|_| CliError::raw("cannot apply diff\n", 255))?;
+    let output = temporary.with_extension("out");
+    let status = Command::new("patch")
+        .args(["-s", "-N", "-o"])
+        .arg(&output)
+        .arg(&temporary)
+        .arg(diff)
+        .status();
+    let data = match status {
+        Ok(v) if v.success() => fs::read(&output),
+        _ => Err(io::Error::other("patch failed")),
+    };
+    let _ = fs::remove_file(temporary);
+    let _ = fs::remove_file(output);
+    data.map_err(|_| CliError::raw("cannot apply diff\n", 255))
+}
+
+fn goto(store: &Store, args: &[String]) -> Result<(), CliError> {
+    if args.len() < 2 {
+        return Err(CliError::raw("usage: bedit -goto FILE TAG\n", 255));
+    }
+    let rows = revisions(store)?;
+    let (path, selected) = resolve(&rows, &args[0])?;
+    let needle = args[1..].join(" ");
+    let revision = selected
+        .iter()
+        .find(|r| r.tag.as_deref() == Some(needle.as_str()))
+        .ok_or_else(|| CliError::raw("Tag not found\n", 255))?;
+    let target = store
+        .render(revision)
+        .map_err(|_| CliError::raw("cannot render tagged revision\n", 255))?;
+    let live = fs::read(&path).map_err(|_| CliError::raw("Target file not found\n", 255))?;
+    preserve_if_needed(store, &path, &selected, &live)?;
+    mutation::replace_live(&path, &target)
+        .map_err(|_| CliError::raw("cannot write target\n", 255))?;
+    let created = mutation::create_revision(store, &path, "goto", &live, &target)
+        .map_err(|e| CliError::raw(format!("cannot preserve restored state: {e}\n"), 255))?;
+    warn_fallback(&path, created.number, created.backup_only_fallback);
+    println!(
+        "bedit: restored {} from tag '{}' (rev {}) as new rev {}",
+        path.display(),
+        needle,
+        revision.number,
+        created.number
+    );
+    Ok(())
+}
+
+fn preserve_if_needed(
+    store: &Store,
+    path: &Path,
+    selected: &[&Revision],
+    live: &[u8],
+) -> Result<(), CliError> {
+    let latest = selected
+        .iter()
+        .max_by_key(|r| r.number)
+        .ok_or_else(|| CliError::raw("Revision not found\n", 2))?;
+    let represented = store
+        .render(latest)
+        .map_err(|_| CliError::raw("cannot render latest revision\n", 255))?;
+    if represented == live {
+        return Ok(());
+    }
+    let created = mutation::create_revision(store, path, "sync", &represented, live)
+        .map_err(|e| CliError::raw(format!("cannot preserve live file: {e}\n"), 255))?;
+    warn_fallback(path, created.number, created.backup_only_fallback);
+    Ok(())
+}
+
+fn warn_fallback(path: &Path, number: u64, fallback: bool) {
+    if fallback {
+        eprintln!(
+            "bedit: warning: diff generation failed; preserved {} as backup-only revision {}",
+            path.display(),
+            number
+        );
+    }
 }
 
 fn current_user() -> String {
