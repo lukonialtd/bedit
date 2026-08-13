@@ -57,3 +57,10 @@ migration. It is intentionally not a verbatim conversation transcript.
     strict local-first resolution, backup-plus-diff preservation with a warned
     backup-only fallback, fail-closed destructive operations, focused and full
     gates, a distinct milestone commit, no Stage 6 or wrapper cutover, and no push.
+
+11. Approve Stage 6 Rust editor-wrapper parity from the accepted Stage 5 milestone.
+    Implement a shared wrapper/session/watcher/UI engine in the order bed, bvi,
+    bnano, bpico, bemacs. Preserve editor argv, stdio, TTY, signals and exit status;
+    track only explicit files with stable polling and final flush; add a TTY-only
+    Bedit splash and exit banner; prove real-editor and fake-editor boundaries;
+    retain Perl and avoid dynamic discovery, TUI work, cutover, push, or merge.
