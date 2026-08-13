@@ -29,7 +29,6 @@ PY
 }
 
 CLI="$ROOT/target/debug/bedit-rust"
-PERL="$ROOT/bin/bedit-perl"
 
 real_vim() {
   VIM=$(command -v vim) || fail 'vim is required'
@@ -60,7 +59,6 @@ EOF
   backup=$(find "$STORE/backups" -type f -name '*::_::b.txt::_::1::_::b')
   cmp "$BASE/original" "$backup" || fail 'real macOS Vim baseline'
   HOME="$BASE/home" BEDIT_HOME="$STORE" "$CLI" -gbd "$WORK/b.txt" 1 | grep -F 'dynamic mac vim' >/dev/null || fail 'Vim Rust render'
-  HOME="$BASE/home" BEDIT_HOME="$STORE" "$PERL" -gbd "$WORK/b.txt" 1 | grep -F 'dynamic mac vim' >/dev/null || fail 'Vim Perl render'
 }
 
 real_emacs() {
@@ -79,7 +77,6 @@ real_emacs() {
   backup=$(find "$STORE/backups" -type f -name '*::_::b.txt::_::1::_::b')
   cmp "$BASE/original" "$backup" || fail 'real macOS Emacs baseline'
   HOME="$BASE/home" BEDIT_HOME="$STORE" "$CLI" -gbd "$WORK/b.txt" 1 | grep -F 'dynamic mac emacs' >/dev/null || fail 'Emacs Rust render'
-  HOME="$BASE/home" BEDIT_HOME="$STORE" "$PERL" -gbd "$WORK/b.txt" 1 | grep -F 'dynamic mac emacs' >/dev/null || fail 'Emacs Perl render'
 }
 
 real_nano() {
@@ -134,7 +131,6 @@ PY
   backup=$(find "$STORE/backups" -type f -name '*::_::b.txt::_::1::_::b')
   cmp "$BASE/original" "$backup" || fail 'real macOS Nano baseline'
   HOME="$BASE/home" BEDIT_HOME="$STORE" "$CLI" -gbd "$WORK/b.txt" 1 | grep -F 'dynamic mac nano' >/dev/null || fail 'Nano Rust render'
-  HOME="$BASE/home" BEDIT_HOME="$STORE" "$PERL" -gbd "$WORK/b.txt" 1 | grep -F 'dynamic mac nano' >/dev/null || fail 'Nano Perl render'
 }
 
 real_vim

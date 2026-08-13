@@ -2,7 +2,7 @@
 name = "bedit"
 version = "0.1.0"
 edition = "2021"
-description = "Compatibility-first Rust migration of the bedit revision store"
+description = "Rust revision-backed editor wrappers and repository CLI"
 license = "MIT"
 
 [lib]

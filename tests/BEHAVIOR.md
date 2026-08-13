@@ -1,6 +1,6 @@
 # Bedit compatibility contract
 
-The Perl implementation and the handover documents define the migration baseline.
+Legacy-format fixtures and the handover documents define the compatibility baseline.
 The defensive-preservation rule is an approved safety correction: a failed diff
 must create a backup-only revision containing the changed live file and print a
 `bedit: warning:` message.
@@ -34,7 +34,7 @@ must create a backup-only revision containing the changed live file and print a
   repository directories.
 - History is hybrid: the current-directory match is primary and same-basename
   repository files elsewhere may additionally appear as `other /path/file`.
-- Multiple operands after `-ls` preserve the active Perl behavior and request a
+- Multiple operands after `-ls` preserve the accepted behavior and request a
   global listing (including ordinary shell expansion of `*`).
 
 Editor wrappers pass the original argument vector unchanged to the selected
@@ -46,7 +46,7 @@ Dynamic in-editor file discovery is explicitly outside the Rust parity baseline.
 ## Stage 4 deterministic normalisations
 
 - Unified-diff file timestamps and process-specific temporary render paths are
-  removed before Perl/Rust comparison; labels and payload lines remain exact.
-- Perl `-lsu` has no comparator tie-breaker after user, epoch, and display path,
+  removed before deterministic comparison; labels and payload lines remain exact.
+- Legacy `-lsu` has no comparator tie-breaker after user, epoch, and display path,
   so tied rows inherit filesystem `readdir` order. Parity compares only those data
   rows as a sorted multiset while keeping the header and every field exact.

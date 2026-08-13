@@ -63,48 +63,7 @@ run_wrapper() {
   set -e
 }
 
-# Active Perl boundary: every wrapper passes argv/stdout/stderr/exit unchanged and
-# creates a no-edit backup revision for the explicit target.
-for wrapper in bed bvi bnano bpico bemacs; do
-  setup "perl-$wrapper"; P="$TMP/perl-$wrapper"
-  run_wrapper "$ROOT/bin/$wrapper-perl" "$P" basic env FAKE_EXIT=7
-  expect "$(cat "$P/basic.rc")" 7 "$wrapper exit"
-  printf '%s\n' -x value -- a.txt > "$P/expected.argv"; cmp "$P/expected.argv" "$P/basic.argv"
-  grep -Fx 'editor stdout' "$P/basic.out" >/dev/null
-  grep -Fx 'editor stderr' "$P/basic.err" >/dev/null
-  grep -F "accessed but didn't edit a.txt, revision 1" "$P/basic.out" >/dev/null
-done
-
-# Active Perl reports a directly signalled editor through its historical system()
-# status contract; Rust preserves that observable exit result.
-setup perl-signal-editor; P="$TMP/perl-signal-editor"
-run_wrapper "$ROOT/bin/bed-perl" "$P" signal env FAKE_MODE=signal
-expect "$(cat "$P/signal.rc")" 0 perl-signalled-editor
-
-# Perl bed is the deterministic reference for tracking/onboarding/save behavior.
-setup perl-bed-cases; P="$TMP/perl-bed-cases"
-run_wrapper "$ROOT/bin/bed-perl" "$P" write env FAKE_MODE=write FAKE_TARGET="$P/work/a.txt"
-grep -F 'accessed and edited a.txt, revision 1' "$P/write.out" >/dev/null
-grep -Fx 'saved once' "$P/work/a.txt" >/dev/null
-
-setup perl-new; P="$TMP/perl-new"
-(cd "$P/work" && FAKE_ARGV="$P/new.argv" BEDIT_HOME="$P/store" HOME="$P" BEDIT_EDITOR="$TMP/bin/fake-editor" "$ROOT/bin/bed-perl" new.txt) >"$P/new.out" 2>"$P/new.err"
-[ -f "$P/work/new.txt" ]
-
-setup perl-multi; P="$TMP/perl-multi"
-(cd "$P/work" && FAKE_ARGV="$P/multi.argv" BEDIT_HOME="$P/store" HOME="$P" BEDIT_EDITOR="$TMP/bin/fake-editor" "$ROOT/bin/bed-perl" "$P/work/a.txt" "$P/work/b.txt") >"$P/multi.out" 2>"$P/multi.err"
-grep -F 'a.txt, revision 1' "$P/multi.out" >/dev/null; grep -F 'b.txt, revision 1' "$P/multi.out" >/dev/null
-
-setup perl-skip; P="$TMP/perl-skip"
-(cd "$P/work" && FAKE_ARGV="$P/skip.argv" BEDIT_HOME="$P/store" HOME="$P" BEDIT_EDITOR="$TMP/bin/fake-editor" "$ROOT/bin/bed-perl" app.log subdir) >"$P/skip.out" 2>"$P/skip.err"
-[ ! -d "$P/store/access" ] || [ -z "$(find "$P/store/access" -type f -print -quit)" ]
-
-if [ -z "${BEDIT_RUST_WRAPPER_DIR-}" ]; then
-  echo '[stage6] perl boundary complete'
-  exit 0
-fi
-
-R="$BEDIT_RUST_WRAPPER_DIR"
+R=${BEDIT_RUST_WRAPPER_DIR:-"$ROOT/target/debug"}
 
 # Redirected/non-interactive wrappers never honor the interactive splash delay.
 setup rust-no-splash; B="$TMP/rust-no-splash"
@@ -112,7 +71,7 @@ timeout 1 env BEDIT_SPLASH_MS=3000 BEDIT_HOME="$B/store" HOME="$B" BEDIT_EDITOR=
 ! grep -i 'edits backed up by Bedit' "$B/plain.out" >/dev/null
 
 # Default wrapper mapping, without consuming any editor argv.
-for mapping in 'bed ed' 'bvi vi' 'bnano nano' 'bpico pico' 'bemacs emacs'; do
+for mapping in 'bed ed' 'bvi vi' 'bnvim nvim' 'bnano nano' 'bpico pico' 'bemacs emacs'; do
   set -- $mapping; wrapper=$1; editor=$2
   ln -sf "$TMP/bin/fake-editor" "$TMP/bin/$editor"
   setup "mapping-$wrapper"; B="$TMP/mapping-$wrapper"
@@ -121,11 +80,11 @@ for mapping in 'bed ed' 'bvi vi' 'bnano nano' 'bpico pico' 'bemacs emacs'; do
   expect "$(cat "$B/map.argv")" a.txt "$wrapper mapped argv"
 done
 
-for wrapper in bed bvi bnano bpico bemacs; do
+for wrapper in bed bvi bnvim bnano bpico bemacs; do
   setup "rust-$wrapper"; B="$TMP/rust-$wrapper"
   run_wrapper "$R/$wrapper-rust" "$B" basic env FAKE_EXIT=7
   expect "$(cat "$B/basic.rc")" 7 "rust $wrapper exit"
-  cmp "$TMP/perl-$wrapper/expected.argv" "$B/basic.argv"
+  printf '%s\n' -x value -- a.txt > "$B/expected.argv"; cmp "$B/expected.argv" "$B/basic.argv"
   grep -Fx 'editor stdout' "$B/basic.out" >/dev/null
   grep -Fx 'editor stderr' "$B/basic.err" >/dev/null
   grep -F 'accessed but didn' "$B/basic.out" >/dev/null
@@ -133,7 +92,7 @@ for wrapper in bed bvi bnano bpico bemacs; do
 done
 setup rust-signal-editor; B="$TMP/rust-signal-editor"
 run_wrapper "$R/bed-rust" "$B" signal env FAKE_MODE=signal
-expect "$(cat "$B/signal.rc")" "$(cat "$TMP/perl-signal-editor/signal.rc")" rust-signalled-editor
+expect "$(cat "$B/signal.rc")" 0 rust-signalled-editor
 
 # Stdio inheritance.
 setup rust-stdio; B="$TMP/rust-stdio"
@@ -201,8 +160,7 @@ setup rust-terminal; B="$TMP/rust-terminal"
 script -qec "cd '$B/work' && BEDIT_SPLASH_MS=0 BEDIT_HOME='$B/store' HOME='$B' BEDIT_EDITOR='$TMP/bin/fake-editor' FAKE_ARGV='$B/term.argv' FAKE_MODE=ttybreak '$R/bed-rust' a.txt; stty -a" /dev/null > "$B/term.out"
 tr -d '\r' < "$B/term.out" | grep -E '(^|[;[:space:]])echo([;[:space:]]|$)' >/dev/null
 
-# Perl and Rust render a Rust-wrapper revision.
-BEDIT_HOME="$TMP/rust-write/store" HOME="$TMP/rust-write" "$ROOT/bin/bedit-perl" -gbd "$TMP/rust-write/work/a.txt" 1 | tail -n 1 | grep -Fx 'saved once' >/dev/null
+# Rust renders a Rust-wrapper legacy-format revision.
 BEDIT_HOME="$TMP/rust-write/store" HOME="$TMP/rust-write" "$ROOT/target/debug/bedit-rust" -gbd "$TMP/rust-write/work/a.txt" 1 | tail -n 1 | grep -Fx 'saved once' >/dev/null
 BEDIT_HOME="$TMP/rust-write/store" HOME="$TMP/rust-write" "$ROOT/target/debug/bedit-rust" -h "$TMP/rust-write/work/a.txt" > "$TMP/raw-cli.out"
 ! grep -i 'edits backed up by Bedit' "$TMP/raw-cli.out" >/dev/null
@@ -237,7 +195,6 @@ grep -F 'accessed and edited a.txt, revision 1' "$B/emacs.out" >/dev/null
 ! grep -i 'edits backed up by Bedit' "$B/emacs.out" >/dev/null
 ! grep "$(printf '\033')" "$B/emacs.out" >/dev/null
 expect "$(find "$B/store/access" -type f | wc -l)" 1 real-emacs-tracked-files
-BEDIT_HOME="$B/store" HOME="$B" "$ROOT/bin/bedit-perl" -gbd "$B/work/a.txt" 1 | tail -n 1 | grep -Fx 'real emacs' >/dev/null
 BEDIT_HOME="$B/store" HOME="$B" "$ROOT/target/debug/bedit-rust" -gbd "$B/work/a.txt" 1 | tail -n 1 | grep -Fx 'real emacs' >/dev/null
 
 echo '[stage6] parity complete'

@@ -28,7 +28,7 @@ eligible. All profiles retain the Stage 8B general, exclusion, repository,
 special-file, standard-descriptor, deduplication, and temporary-file filters.
 
 `tests/stage8c_dynamic_editors.sh` verifies real Nano and Emacs edit/save/exit
-boundaries, exact pre-edit backups, one revision, Rust and Perl rendering, and
+boundaries, exact pre-edit backups, one revision, Rust rendering, and
 the Pico/ed applicability probes. Test-only marker environment variables let the
 PTY/Emacs drivers wait until the requested path is baselined instead of relying
 on sleeps. Every real-editor boundary has an external foreground-process timeout,

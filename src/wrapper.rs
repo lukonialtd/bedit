@@ -57,6 +57,7 @@ enum DiscoveryRejection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DiscoveryProfile {
     Vim,
+    Neovim,
     Nano,
     Emacs,
 }
@@ -672,6 +673,7 @@ fn profiled_discovery_candidate(
 fn discovery_profile(wrapper: &str) -> Option<DiscoveryProfile> {
     match wrapper {
         "bvi" => Some(DiscoveryProfile::Vim),
+        "bnvim" if cfg!(target_os = "linux") => Some(DiscoveryProfile::Neovim),
         "bnano" => Some(DiscoveryProfile::Nano),
         "bemacs" => Some(DiscoveryProfile::Emacs),
         _ => None,
@@ -687,6 +689,7 @@ fn editor_asset(
 ) -> bool {
     match profile {
         DiscoveryProfile::Vim => vim_asset(path, leaf, home, runtime_roots),
+        DiscoveryProfile::Neovim => neovim_asset(path, leaf, home, runtime_roots),
         DiscoveryProfile::Nano => {
             matches!(leaf, "nanorc" | ".nanorc")
                 || path.starts_with(home.join(".config/nano"))
@@ -705,7 +708,7 @@ fn editor_asset(
 fn editor_temporary(profile: DiscoveryProfile, leaf: &str) -> bool {
     let common = vim_temporary(leaf);
     match profile {
-        DiscoveryProfile::Vim | DiscoveryProfile::Nano => common,
+        DiscoveryProfile::Vim | DiscoveryProfile::Neovim | DiscoveryProfile::Nano => common,
         DiscoveryProfile::Emacs => {
             common || leaf.starts_with(".#") || (leaf.starts_with('#') && leaf.ends_with('#'))
         }
@@ -740,6 +743,36 @@ fn vim_asset(path: &Path, leaf: &str, home: &Path, vim_roots: &[PathBuf]) -> boo
         .any(|root| path.starts_with(root))
 }
 
+fn neovim_asset(path: &Path, leaf: &str, home: &Path, runtime_roots: &[PathBuf]) -> bool {
+    const RUNTIME_FILES: &[&str] = &[
+        "vimrc",
+        ".vimrc",
+        "syntax.vim",
+        "synload.vim",
+        "syncolor.vim",
+        "filetype.vim",
+        "netrwPlugin.vim",
+        "shada.main",
+        "main.shada",
+    ];
+    if RUNTIME_FILES.contains(&leaf) {
+        return true;
+    }
+    let roots = [
+        home.join(".config/nvim"),
+        home.join(".local/share/nvim"),
+        home.join(".cache/nvim"),
+        home.join(".local/state/nvim"),
+        PathBuf::from("/etc/xdg/nvim"),
+        PathBuf::from("/usr/share/nvim"),
+        PathBuf::from("/usr/local/share/nvim"),
+    ];
+    roots
+        .iter()
+        .chain(runtime_roots)
+        .any(|root| path.starts_with(root))
+}
+
 fn vim_temporary(leaf: &str) -> bool {
     let lower = leaf.to_ascii_lowercase();
     let swap = lower.rsplit_once(".sw").is_some_and(|(_, suffix)| {
@@ -763,6 +796,17 @@ fn discovery_roots(profile: DiscoveryProfile, home: &Path) -> Vec<PathBuf> {
             roots.push(home.join(".vim"));
             roots.push(home.join(".config/vim"));
         }
+        DiscoveryProfile::Neovim => {
+            if let Some(root) = env::var_os("VIMRUNTIME") {
+                roots.push(PathBuf::from(root));
+            }
+            roots.push(home.join(".config/nvim"));
+            roots.push(home.join(".local/share/nvim"));
+            roots.push(home.join(".cache/nvim"));
+            roots.push(home.join(".local/state/nvim"));
+            roots.push(PathBuf::from("/usr/share/nvim"));
+            roots.push(PathBuf::from("/usr/local/share/nvim"));
+        }
         DiscoveryProfile::Nano => {
             roots.push(PathBuf::from("/usr/share/nano"));
             roots.push(PathBuf::from("/usr/local/share/nano"));
@@ -784,6 +828,7 @@ fn macos_discovery_roots(profile: DiscoveryProfile, home: &Path) -> Vec<PathBuf>
             roots.push(PathBuf::from("/Applications/MacVim.app/Contents"));
             roots.push(PathBuf::from("/Applications/Vim.app/Contents"));
         }
+        DiscoveryProfile::Neovim => {}
         DiscoveryProfile::Nano => {
             roots.push(PathBuf::from("/opt/homebrew/share/nano"));
             roots.push(PathBuf::from("/usr/local/share/nano"));
@@ -1088,10 +1133,61 @@ mod tests {
     #[test]
     fn linux_discovery_profiles_cover_supported_wrappers() {
         assert_eq!(discovery_profile("bvi"), Some(DiscoveryProfile::Vim));
+        assert_eq!(discovery_profile("bnvim"), Some(DiscoveryProfile::Neovim));
         assert_eq!(discovery_profile("bnano"), Some(DiscoveryProfile::Nano));
         assert_eq!(discovery_profile("bpico"), None);
         assert_eq!(discovery_profile("bemacs"), Some(DiscoveryProfile::Emacs));
         assert_eq!(discovery_profile("bed"), None);
+    }
+
+    #[test]
+    fn neovim_assets_are_rejected_without_banning_user_lua() {
+        let base = env::temp_dir().join(format!("bedit-neovim-filter-{}", std::process::id()));
+        let home = base.join("home");
+        let work = base.join("work");
+        let config = home.join(".config/nvim");
+        let data = home.join(".local/share/nvim/site/pack/plugin");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(base.join("store/access")).unwrap();
+        let store = discovery_store(&base);
+        let roots = discovery_roots(DiscoveryProfile::Neovim, &home);
+
+        for user_file in [work.join("plugin.lua"), work.join("project.vim")] {
+            fs::write(&user_file, b"user code\n").unwrap();
+            assert!(
+                profiled_discovery_candidate(
+                    &store,
+                    DiscoveryProfile::Neovim,
+                    &home,
+                    &roots,
+                    &[],
+                    &user_file,
+                    &fs::metadata(&user_file).unwrap()
+                )
+                .is_ok(),
+                "rejected project file {}",
+                user_file.display()
+            );
+        }
+
+        for path in [config.join("init.lua"), data.join("plugin.lua")] {
+            fs::write(&path, b"runtime\n").unwrap();
+            assert_eq!(
+                profiled_discovery_candidate(
+                    &store,
+                    DiscoveryProfile::Neovim,
+                    &home,
+                    &roots,
+                    &[],
+                    &path,
+                    &fs::metadata(&path).unwrap()
+                ),
+                Err(DiscoveryRejection::VimAsset)
+            );
+        }
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

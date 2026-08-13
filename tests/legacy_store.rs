@@ -20,14 +20,17 @@ fn fixture() -> (PathBuf, PathBuf) {
     let file = work.join("a.txt");
     fs::write(&file, "before\n").unwrap();
     let script = b"1c\nafter\n.\nw\nq\n";
-    let mut child = Command::new(format!("{}/bin/bed-perl", env!("CARGO_MANIFEST_DIR")))
-        .arg(&file)
-        .env("BEDIT_HOME", &store)
-        .env("HOME", &root)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = Command::new(format!(
+        "{}/target/debug/bed-rust",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .arg(&file)
+    .env("BEDIT_HOME", &store)
+    .env("HOME", &root)
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::null())
+    .spawn()
+    .unwrap();
     use std::io::Write;
     child.stdin.take().unwrap().write_all(script).unwrap();
     assert!(child.wait().unwrap().success());
@@ -35,7 +38,7 @@ fn fixture() -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn reads_and_renders_a_perl_created_store() {
+fn reads_and_renders_a_legacy_format_store() {
     let (root, file) = fixture();
     let home = root.clone();
     let config = Config::load(root.join("store"), &root.join("missing-rc"), &home).unwrap();

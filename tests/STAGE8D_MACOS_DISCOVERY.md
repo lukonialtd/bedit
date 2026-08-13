@@ -28,7 +28,7 @@ deduplication, malformed output, exact direct argv, missing lsof, command failur
 bounded timeout/process-group cleanup, cadence, user-file acceptance, and macOS
 system/temp rejection. The macOS backend selection test is platform-gated.
 
-This Linux host cannot complete Stage 8D. On a Mac with Rust, Perl, lsof, Vim,
+This Linux host cannot complete Stage 8D. On a Mac with Rust, lsof, Vim,
 GNU Emacs, and Python 3 (plus `pexpect` when Nano is installed), run:
 
 ```sh
@@ -40,7 +40,7 @@ tests/stage8d_macos_discovery.sh
 ```
 
 The script has finite process-group deadlines and must prove real bvi and bemacs
-second-file saves, Rust/Perl rendering, exact revision counts, clean repository
+second-file saves, Rust rendering, exact revision counts, clean repository
 contents, clean exits, and no surviving editor/lsof processes. It also exercises
 Nano when installed. Pico compatibility mode and ed remain not applicable unless
 the installed implementation exposes a persistent second named-file descriptor.

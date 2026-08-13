@@ -5,7 +5,6 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 BVI="$ROOT/target/debug/bvi-rust"
 BED="$ROOT/target/debug/bed-rust"
 CLI="$ROOT/target/debug/bedit-rust"
-PERL="$ROOT/bin/bedit-perl"
 VIM=$(command -v vim) || { echo '[stage8b][FAIL] vim is required' >&2; exit 1; }
 TMP=$(mktemp -d /tmp/bedit-stage8b.XXXXXX)
 trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT HUP INT TERM
@@ -47,8 +46,6 @@ cmp "$BASE/original-b.txt" "$backup" || fail 'b.txt was not baselined before its
 HOME="$BASE/home" BEDIT_HOME="$STORE" "$CLI" -gbd "$WORK/b.txt" 1 > "$BASE/rust-rendered"
 tail -n 2 "$BASE/rust-rendered" | grep -Fx 'dynamic vim save' >/dev/null || fail 'Rust did not render discovered revision'
 tail -n 1 "$BASE/rust-rendered" | grep -Fx 'rendered state' >/dev/null || fail 'Rust rendered wrong discovered content'
-HOME="$BASE/home" BEDIT_HOME="$STORE" "$PERL" -gbd "$WORK/b.txt" 1 > "$BASE/perl-rendered"
-tail -n 2 "$BASE/perl-rendered" | grep -Fx 'dynamic vim save' >/dev/null || fail 'Perl did not render discovered revision'
 if find "$STORE/access" -type f | grep -E '(vimrc|syntax\.vim|synload\.vim|syncolor\.vim|filetype\.vim|netrwPlugin\.vim|\.sw[p-z]|~)' >/dev/null; then
   fail 'Vim runtime/config/temp file entered the repository'
 fi

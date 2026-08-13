@@ -132,3 +132,14 @@ migration. It is intentionally not a verbatim conversation transcript.
     run all Rust and applicable Linux Stage 4–8C gates, confirm the Stage 8D
     script's expected Linux skip, commit with the requested provisional message,
     do not push, and leave the worktree clean.
+
+23. Approve the next cleanup/editor-coverage stage only after confirming the
+    provisional Stage 8D work is committed and the tree clean. Retire Perl from
+    the active product, installer, repository, and test execution while retaining
+    useful legacy-format expectations and historical migration documentation;
+    add `bnvim -> nvim` through the shared Rust wrapper and conservative Linux
+    discovery filters; add bounded real Neovim coverage when installed and an
+    isolated-PATH BusyBox vi compatibility boundary. Keep repository format and
+    accepted behavior unchanged, do not start the TUI or add editors beyond
+    Neovim, run all relevant gates, commit one Rust-only milestone, and do not
+    push.

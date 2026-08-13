@@ -1,27 +1,27 @@
-Bedit Rust migration — Stage 8C
+Bedit — Rust revision-backed editing
 
-Contents:
-- Rust-default editor wrappers: bed, bvi, bnano, bemacs, bpico
-- Rust-default repository CLI: bedit
-- explicit Perl references: bedit-perl, bed-perl, bvi-perl, bnano-perl,
-  bpico-perl, bemacs-perl
-- install_me.sh for $HOME installs
-- install_all.sh for /usr/local installs
-- man pages in man/man1
-- smoke_test.sh with isolated BEDIT_HOME validation
+Bedit is implemented in Rust. The active command set is:
 
-Cutover and rollback:
+  bedit  repository CLI
+  bed    ed wrapper
+  bvi    vi wrapper
+  bnvim  Neovim wrapper
+  bnano  Nano wrapper
+  bpico  Pico wrapper
+  bemacs Emacs wrapper
 
-  ./install_bedit.sh --prefix "$HOME/.local" --implementation rust
-  ./install_bedit.sh --prefix "$HOME/.local" --implementation perl --no-copy
-  ./install_bedit.sh --prefix "$HOME/.local" --implementation rust --no-copy
+Install into a user prefix with:
 
-The installer keeps both implementations under PREFIX/libexec/bedit and changes
-only the six default symlinks. The *-perl commands always invoke the preserved
-Perl reference. Rust failures are visible; there is no automatic Perl fallback.
+  ./install_bedit.sh --prefix "$HOME/.local"
 
-Stage 8A hardened wrapper failure cleanup, restore rollback, installer routing,
-and malformed-environment errors. Stages 8B–8C add conservative Linux-only
-dynamic file discovery to bvi, bnano, and bemacs. GNU ed and this host's
-Pico-compatibility mode have no pollable second-file editing boundary. macOS
-discovery and the future bare-bedit TUI remain deferred.
+The installer builds and installs only Rust binaries and is safe to repeat. It
+does not expose an implementation selector or fallback implementation.
+
+Linux dynamic same-session discovery uses the shared wrapper observer for Vim,
+Neovim, Nano, and Emacs. Ed and this host's Pico compatibility mode do not expose
+a stable second named-file descriptor. BusyBox vi is compatibility-tested through
+the normal bvi command, not through a separate wrapper.
+
+The provisional macOS lsof adapter exists, but real macOS editor boundaries and
+final Stage 8D acceptance remain deferred until a Mac is available. The future
+bare-bedit TUI is not implemented.

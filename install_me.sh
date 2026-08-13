@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-"$SELF_DIR/install_bedit.sh" --prefix "$HOME" --implementation rust
+"$SELF_DIR/install_bedit.sh" --prefix "$HOME"
 if [ ! -f "$HOME/.bedit" ]; then
   cp -p "$SELF_DIR/.bedit.example" "$HOME/.bedit"
 fi

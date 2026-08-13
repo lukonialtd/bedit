@@ -3,7 +3,6 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 CLI="$ROOT/target/debug/bedit-rust"
-PERL="$ROOT/bin/bedit-perl"
 TMP=$(mktemp -d /tmp/bedit-stage8c.XXXXXX)
 trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT HUP INT TERM
 fail() { echo "[stage8c][FAIL] $1" >&2; exit 1; }
@@ -56,8 +55,6 @@ PY
   cmp "$base/original-b.txt" "$backup" || fail "$label pre-edit baseline"
   HOME="$base/home" BEDIT_HOME="$store" "$CLI" -gbd "$work/b.txt" 1 > "$base/rust"
   grep -F 'dynamic nano save' "$base/rust" >/dev/null || fail "$label Rust render"
-  HOME="$base/home" BEDIT_HOME="$store" "$PERL" -gbd "$work/b.txt" 1 > "$base/perl"
-  grep -F 'dynamic nano save' "$base/perl" >/dev/null || fail "$label Perl render"
 }
 
 CASE=${BEDIT_STAGE8C_CASE-all}
@@ -97,8 +94,6 @@ backup=$(find "$STORE/backups" -type f -name '*::_::b.txt::_::1::_::b')
 cmp "$BASE/original-b.txt" "$backup" || fail 'Emacs pre-edit baseline'
 HOME="$BASE/home" BEDIT_HOME="$STORE" "$CLI" -gbd "$WORK/b.txt" 1 > "$BASE/rust"
 grep -F 'dynamic emacs save' "$BASE/rust" >/dev/null || fail 'Emacs Rust render'
-HOME="$BASE/home" BEDIT_HOME="$STORE" "$PERL" -gbd "$WORK/b.txt" 1 > "$BASE/perl"
-grep -F 'dynamic emacs save' "$BASE/perl" >/dev/null || fail 'Emacs Perl render'
 if find "$STORE/access" -type f | grep -E '(\.emacs|site-lisp|autoload|\.#[^/]*|#[^/]*#|~)' >/dev/null; then fail 'Emacs artifact tracked'; fi
 fi
 

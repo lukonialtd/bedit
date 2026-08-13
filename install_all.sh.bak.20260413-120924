@@ -1,6 +1,0 @@
-#!/bin/sh
-set -u
-SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-mkdir -p /usr/local/bin /usr/local/share/man/man1
-cp -p "$SELF_DIR"/bin/* /usr/local/bin/
-chmod 755 /usr/local/bin/*

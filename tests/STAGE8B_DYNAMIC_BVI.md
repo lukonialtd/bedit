@@ -26,7 +26,7 @@ dynamic filtering.
 
 `tests/stage8b_dynamic_bvi.sh` exercises real Vim opening `b.txt` from an
 `a.txt` session, verifies its pre-edit baseline and exactly one saved revision,
-checks Rust and Perl rendering, ensures no unrelated/runtime/temp records, and
+checks Rust rendering, ensures no unrelated/runtime/temp records, and
 covers discovery-without-save, discovered new-file final flush, transient process
 exit during observation, and the non-bvi scope boundary. `/proc` read failures
 are ignored and retried on the next cadence; they never stop explicit tracking

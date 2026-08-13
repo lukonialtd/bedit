@@ -1,7 +1,7 @@
 # Stage 8A hardening contract
 
-Stage 8A preserves the Stage 7 Rust-default command surface, intact `*-perl`
-rollback commands, and the legacy repository format. It adds no commands, TUI,
+Stage 8A preserves the Rust command surface and legacy repository format. The
+Stage 8E Rust-only product retains these hardening checks. Stage 8A added no TUI,
 or dynamic discovery.
 
 `tests/stage8a_hardening.sh` covers four concrete regressions:

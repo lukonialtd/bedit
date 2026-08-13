@@ -49,7 +49,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matches_perl_directory_key_encoding() {
+    fn matches_legacy_directory_key_encoding() {
         assert_eq!(
             directory_key(Path::new("/tmp/a b/example")),
             "tmp_a_b_example"
