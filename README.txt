@@ -1,4 +1,4 @@
-Bedit Rust migration — Stage 7
+Bedit Rust migration — Stage 8A
 
 Contents:
 - Rust-default editor wrappers: bed, bvi, bnano, bemacs, bpico
@@ -20,5 +20,7 @@ The installer keeps both implementations under PREFIX/libexec/bedit and changes
 only the six default symlinks. The *-perl commands always invoke the preserved
 Perl reference. Rust failures are visible; there is no automatic Perl fallback.
 
-Stage 7 does not migrate repository data, add the future bare-bedit TUI, or add
-dynamic discovery of files opened inside an editor. Stage 8 remains deferred.
+Stage 8A hardened wrapper failure cleanup, restore rollback, installer routing,
+and malformed-environment errors without changing repository data or accepted
+commands. The future bare-bedit TUI and dynamic discovery of files opened inside
+an editor remain deferred to later work.

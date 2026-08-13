@@ -34,5 +34,7 @@ fi
 
 for name in bedit bed bvi bnano bpico bemacs; do
   [ -x "$LIBEXEC/$name-$IMPLEMENTATION" ] || { echo "bedit: missing installed $name-$IMPLEMENTATION" >&2; exit 1; }
+done
+for name in bedit bed bvi bnano bpico bemacs; do
   ln -sfn "../libexec/bedit/$name-$IMPLEMENTATION" "$BIN/$name"
 done

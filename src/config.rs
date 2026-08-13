@@ -67,7 +67,7 @@ impl Config {
             edits,
             dirs,
             tags,
-            keep_backup_if_no_edit: values.get("keepBackupIfNoEdit").map_or(true, |v| v != "0"),
+            keep_backup_if_no_edit: values.get("keepBackupIfNoEdit").is_none_or(|v| v != "0"),
             diff_tail_lines: values
                 .get("DiffTailLines")
                 .and_then(|v| v.parse().ok())

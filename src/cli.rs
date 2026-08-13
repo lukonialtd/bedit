@@ -285,8 +285,7 @@ fn restore(store: &Store, flag: &str, args: &[String]) -> Result<(), CliError> {
         (false, true) => "restore-diff",
         _ => "restore-backup",
     };
-    let created = mutation::create_revision(store, &path, editor, &live, &target)
-        .map_err(|e| CliError::raw(format!("cannot preserve restored state: {e}\n"), 255))?;
+    let created = publish_replaced_state(store, &path, editor, &live, &target)?;
     warn_fallback(&path, created.number, created.backup_only_fallback);
     println!(
         "restored {} from rev {} as new rev {}",
@@ -357,8 +356,7 @@ fn goto(store: &Store, args: &[String]) -> Result<(), CliError> {
     preserve_if_needed(store, &path, &selected, &live)?;
     mutation::replace_live(&path, &target)
         .map_err(|_| CliError::raw("cannot write target\n", 255))?;
-    let created = mutation::create_revision(store, &path, "goto", &live, &target)
-        .map_err(|e| CliError::raw(format!("cannot preserve restored state: {e}\n"), 255))?;
+    let created = publish_replaced_state(store, &path, "goto", &live, &target)?;
     warn_fallback(&path, created.number, created.backup_only_fallback);
     println!(
         "bedit: restored {} from tag '{}' (rev {}) as new rev {}",
@@ -390,6 +388,28 @@ fn preserve_if_needed(
         .map_err(|e| CliError::raw(format!("cannot preserve live file: {e}\n"), 255))?;
     warn_fallback(path, created.number, created.backup_only_fallback);
     Ok(())
+}
+
+fn publish_replaced_state(
+    store: &Store,
+    path: &Path,
+    editor: &str,
+    prior_live: &[u8],
+    target: &[u8],
+) -> Result<mutation::CreatedRevision, CliError> {
+    match mutation::create_revision(store, path, editor, prior_live, target) {
+        Ok(created) => Ok(created),
+        Err(error) => {
+            let rollback = mutation::replace_live(path, prior_live);
+            let message = match rollback {
+                Ok(()) => format!("cannot preserve restored state: {error}; restored prior live file\n"),
+                Err(rollback_error) => format!(
+                    "cannot preserve restored state: {error}; cannot restore prior live file: {rollback_error}\n"
+                ),
+            };
+            Err(CliError::raw(message, 255))
+        }
+    }
 }
 
 fn warn_fallback(path: &Path, number: u64, fallback: bool) {
@@ -675,7 +695,9 @@ fn search(store: &Store, args: &[String], out: &Output) -> Result<(), CliError> 
             .cmp(&b.access.path)
             .then(a.number.cmp(&b.number))
     });
-    let mut grouped: BTreeMap<PathBuf, Vec<(u64, &str, Vec<(usize, String)>)>> = BTreeMap::new();
+    type SearchHits = Vec<(usize, String)>;
+    type SearchGroups<'a> = Vec<(u64, &'a str, SearchHits)>;
+    let mut grouped: BTreeMap<PathBuf, SearchGroups<'_>> = BTreeMap::new();
     for r in &rows {
         for (kind, path) in [("backup", Some(&r.backup)), ("diff", r.diff.as_ref())] {
             if let Some(path) = path {
@@ -818,7 +840,9 @@ fn listing(store: &Store, flag: &str, args: &[String], out: &Output) -> Result<(
     } else {
         args.first().map(String::as_str).unwrap_or(".")
     };
-    let cwd = fs::canonicalize(env::current_dir().unwrap()).unwrap();
+    let cwd = env::current_dir()
+        .and_then(fs::canonicalize)
+        .map_err(|e| CliError::raw(e.to_string(), 255))?;
     let global = scope == "*";
     let scope_path = if global {
         None

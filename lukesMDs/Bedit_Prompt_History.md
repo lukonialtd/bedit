@@ -79,3 +79,11 @@ migration. It is intentionally not a verbatim conversation transcript.
     no automatic fallback; full CLI/wrapper shadow parity and store
     interoperability; documentation and a dedicated cutover suite. Do not start
     Stage 8, dynamic discovery, or the bare-bedit TUI, and do not push or merge.
+
+14. Request Stage 8A post-parity hardening only from the accepted Stage 7
+    milestone. Review concrete process, watcher, restore, path, installer,
+    portability, panic, dependency, test-isolation, and dead-code risks; add
+    regression tests before behavioral fixes; retain Rust-default behavior,
+    repository format, and explicit Perl rollback. Defer dynamic discovery, the
+    bare-bedit TUI, new commands, format redesign, and broad platform expansion;
+    run all prior and new gates, commit one hardening milestone, and do not push.

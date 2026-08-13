@@ -17,5 +17,5 @@ guards. It also runs the Stage 4–6 parity matrices in full Rust-vs-Perl shadow
 mode, covering representative read-only CLI, mutating CLI, wrappers, repository
 interoperability, and the approved defensive-preservation divergence.
 
-Stage 8 work—including dynamic in-editor file discovery, post-parity hardening,
-and any bare-`bedit` TUI—remains deferred.
+Stage 8A post-parity hardening is complete. Dynamic in-editor file discovery and
+any bare-`bedit` TUI remain deferred.

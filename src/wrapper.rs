@@ -61,6 +61,12 @@ impl TerminalState {
     }
 }
 
+impl Drop for TerminalState {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
 pub fn main(spec: WrapperSpec, args: Vec<String>) -> i32 {
     match run(spec, args) {
         Ok(code) => code,
@@ -98,14 +104,28 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     let mut child = Command::new(&editor).args(&args).spawn()?;
     CHILD_PID.store(child.id() as i32, Ordering::SeqCst);
     let interval = poll_interval();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+    let status = 'session: loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {}
+            Err(error) => break Err(error),
         }
         for track in &mut tracks {
-            poll_track(&store, track, &editor, false, interval)?;
+            if let Err(error) = poll_track(&store, track, &editor, false, interval) {
+                break 'session Err(error);
+            }
         }
         thread::sleep(interval);
+    };
+
+    let status = match status {
+        Ok(status) => status,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            CHILD_PID.store(0, Ordering::SeqCst);
+            return Err(error);
+        }
     };
 
     CHILD_PID.store(0, Ordering::SeqCst);

@@ -12,6 +12,11 @@ pub struct CreatedRevision {
     pub backup_only_fallback: bool,
 }
 
+struct RevisionPayload<'a> {
+    backup: &'a [u8],
+    diff: Option<&'a [u8]>,
+}
+
 pub fn write_tag(store: &Store, revision: &Revision, text: &str) -> io::Result<()> {
     let path = record_path(
         &store.config().tags,
@@ -58,8 +63,10 @@ pub fn create_revision(
         leaf,
         number,
         editor,
-        backup,
-        diff.as_deref(),
+        RevisionPayload {
+            backup,
+            diff: diff.as_deref(),
+        },
     )?;
     Ok(CreatedRevision {
         number,
@@ -88,8 +95,7 @@ fn publish_revision(
     leaf: &str,
     number: u64,
     editor: &str,
-    backup: &[u8],
-    diff: Option<&[u8]>,
+    payload: RevisionPayload<'_>,
 ) -> io::Result<()> {
     let config = store.config();
     for directory in [&config.access, &config.backups, &config.edits, &config.dirs] {
@@ -107,9 +113,9 @@ fn publish_revision(
     let access_path = record_path(&config.access, key, leaf, number, 'a');
     let mut created = Vec::<PathBuf>::new();
     let result = (|| {
-        atomic_write(&backup_path, backup)?;
+        atomic_write(&backup_path, payload.backup)?;
         created.push(backup_path.clone());
-        if let Some(bytes) = diff {
+        if let Some(bytes) = payload.diff {
             atomic_write(&diff_path, bytes)?;
             created.push(diff_path.clone());
         }
@@ -124,7 +130,7 @@ fn publish_revision(
         )?;
         created.push(access_path.clone());
         link(&branch, leaf, number, 'b', &backup_path)?;
-        if diff.is_some() {
+        if payload.diff.is_some() {
             link(&branch, leaf, number, 'd', &diff_path)?;
         }
         link(&branch, leaf, number, 'a', &access_path)?;
