@@ -17,8 +17,9 @@ run_nano_family() {
   printf 'explicit unchanged\n' > "$work/a.txt"
   awk 'BEGIN { for (i = 0; i < 4096; i++) print "0123456789abcdef0123456789abcdef" }' > "$work/b.txt"
   cp "$work/b.txt" "$base/original-b.txt"
-  ROOT_ENV=$ROOT WRAPPER_ENV=$wrapper EDITOR_ENV=$editor BASE_ENV=$base STORE_ENV=$store WORK_ENV=$work python3 - <<'PY'
-import os, pexpect, time
+  ROOT_ENV=$ROOT WRAPPER_ENV=$wrapper EDITOR_ENV=$editor BASE_ENV=$base STORE_ENV=$store WORK_ENV=$work timeout --foreground --signal=TERM --kill-after=2 25 python3 - <<'PY'
+import os, pexpect, signal, time
+signal.alarm(20)
 cmd = os.path.join(os.environ['ROOT_ENV'], 'target/debug', os.environ['WRAPPER_ENV'] + '-rust')
 env = os.environ.copy()
 env.update(HOME=os.path.join(os.environ['BASE_ENV'], 'home'), BEDIT_HOME=os.environ['STORE_ENV'],
@@ -28,13 +29,13 @@ env.update(HOME=os.path.join(os.environ['BASE_ENV'], 'home'), BEDIT_HOME=os.envi
 child = pexpect.spawn(cmd, ['-I', '-F', '--nohelp', 'a.txt'], cwd=os.environ['WORK_ENV'], env=env,
                      encoding='utf-8', timeout=15)
 child.expect('GNU nano')
-child.sendcontrol('r')
-child.send('b.txt\r')
-child.expect('b.txt')
 deadline = time.time() + 10
 marker = os.path.join(os.environ['BASE_ENV'], 'discovered')
 while time.time() < deadline and not os.path.exists(marker):
-    time.sleep(0.02)
+    child.sendcontrol('r')
+    child.send('b.txt\r')
+    child.expect('b.txt')
+    time.sleep(0.01)
 if not os.path.exists(marker):
     raise SystemExit('watcher did not baseline Nano b.txt')
 child.sendcontrol('k')
@@ -57,16 +58,23 @@ PY
   grep -F 'dynamic nano save' "$base/perl" >/dev/null || fail "$label Perl render"
 }
 
-run_nano_family bnano "$(command -v nano)" nano
+CASE=${BEDIT_STAGE8C_CASE-all}
+
+if [ "$CASE" = all ] || [ "$CASE" = nano ]; then
+  run_nano_family bnano "$(command -v nano)" nano
+fi
 
 # On this host pico resolves to GNU Nano but runs in Pico-compatibility mode.
 # Its read-file flow inserts into the current buffer rather than opening a second
 # named editing buffer, so there is no applicable same-session target to track.
-[ "$(readlink -f "$(command -v pico)")" = "$(readlink -f "$(command -v nano)")" ] || fail 'unexpected Pico implementation'
-"$(command -v pico)" --version | grep -F 'GNU nano' >/dev/null || fail 'Pico compatibility identity'
+if [ "$CASE" = all ] || [ "$CASE" = pico ]; then
+  [ "$(readlink -f "$(command -v pico)")" = "$(readlink -f "$(command -v nano)")" ] || fail 'unexpected Pico implementation'
+  timeout --foreground --signal=TERM --kill-after=2 5 "$(command -v pico)" --version | grep -F 'GNU nano' >/dev/null || fail 'Pico compatibility identity'
+fi
 
 # GNU Emacs owns the second file descriptor while find-file reads it; after the
 # baseline scan, ordinary save-buffer and wrapper final flush use the same watcher.
+if [ "$CASE" = all ] || [ "$CASE" = emacs ]; then
 BASE="$TMP/emacs"; STORE="$BASE/store"; WORK="$BASE/work"
 mkdir -p "$STORE" "$WORK" "$BASE/home/.emacs.d"
 printf 'explicit unchanged\n' > "$WORK/a.txt"
@@ -75,8 +83,8 @@ cp "$WORK/b.txt" "$BASE/original-b.txt"
 (cd "$WORK" && HOME="$BASE/home" BEDIT_HOME="$STORE" BEDIT_EDITOR="$(command -v emacs)" \
  BEDIT_POLL_SECS=0.005 BEDIT_DISCOVERY_SECS=0.001 BEDIT_DISCOVERY_MARKER="$BASE/discovered" \
  BEDIT_DISCOVERY_EXPECT="$WORK/b.txt" \
- "$ROOT/target/debug/bemacs-rust" --quick --batch a.txt \
- --eval "(progn (find-file \"b.txt\") (while (not (file-exists-p \"$BASE/discovered\")) (revert-buffer t t)) (goto-char (point-min)) (insert \"dynamic emacs save\\nrendered state\\n\") (save-buffer) (kill-emacs 0))") > "$BASE/out" 2> "$BASE/err"
+ timeout --foreground --signal=TERM --kill-after=2 25 "$ROOT/target/debug/bemacs-rust" --quick --batch a.txt \
+ --eval "(let ((deadline (+ (float-time) 15))) (find-file \"b.txt\") (while (and (not (file-exists-p \"$BASE/discovered\")) (< (float-time) deadline)) (revert-buffer t t)) (unless (file-exists-p \"$BASE/discovered\") (error \"Bedit discovery deadline exceeded\")) (goto-char (point-min)) (insert \"dynamic emacs save\\nrendered state\\n\") (save-buffer) (kill-emacs 0))") > "$BASE/out" 2> "$BASE/err"
 if [ "$(count "$STORE" b.txt)" -ne 1 ]; then
   find "$STORE" -type f >&2
   cat "$BASE/discovered" >&2
@@ -90,11 +98,18 @@ grep -F 'dynamic emacs save' "$BASE/rust" >/dev/null || fail 'Emacs Rust render'
 HOME="$BASE/home" BEDIT_HOME="$STORE" "$PERL" -gbd "$WORK/b.txt" 1 > "$BASE/perl"
 grep -F 'dynamic emacs save' "$BASE/perl" >/dev/null || fail 'Emacs Perl render'
 if find "$STORE/access" -type f | grep -E '(\.emacs|site-lisp|autoload|\.#[^/]*|#[^/]*#|~)' >/dev/null; then fail 'Emacs artifact tracked'; fi
+fi
 
 # GNU ed reads and closes a newly named file synchronously before accepting the
 # next command. Its process exposes no stable target FD, so same-session discovery
 # is not applicable to polling /proc; explicit-file behavior remains Stage 6.
-strace -f -e trace=openat,close -o "$TMP/ed.trace" sh -c "printf 'e $WORK/b.txt\\nq\\n' | $(command -v ed) $WORK/a.txt >/dev/null" || true
-grep -F "$WORK/b.txt" "$TMP/ed.trace" >/dev/null || fail 'ed capability probe did not open b.txt'
+if [ "$CASE" = all ] || [ "$CASE" = ed ]; then
+  ED_WORK="$TMP/ed-work"
+  mkdir -p "$ED_WORK"
+  printf 'explicit\n' > "$ED_WORK/a.txt"
+  printf 'second\n' > "$ED_WORK/b.txt"
+  timeout --foreground --signal=TERM --kill-after=2 5 strace -f -e trace=openat,close -o "$TMP/ed.trace" sh -c "printf 'e $ED_WORK/b.txt\\nq\\n' | $(command -v ed) $ED_WORK/a.txt >/dev/null" || true
+  grep -F "$ED_WORK/b.txt" "$TMP/ed.trace" >/dev/null || fail 'ed capability probe did not open b.txt'
+fi
 
 echo '[stage8c] dynamic editors complete'

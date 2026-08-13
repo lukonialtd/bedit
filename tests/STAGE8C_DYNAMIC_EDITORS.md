@@ -31,6 +31,8 @@ special-file, standard-descriptor, deduplication, and temporary-file filters.
 boundaries, exact pre-edit backups, one revision, Rust and Perl rendering, and
 the Pico/ed applicability probes. Test-only marker environment variables let the
 PTY/Emacs drivers wait until the requested path is baselined instead of relying
-on sleeps. Discovery remains best effort and Linux-only;
+on sleeps. Every real-editor boundary has an external foreground-process timeout,
+and Nano/Emacs also have internal deadlines, so readiness failure cannot strand
+an editor or suite. Discovery remains best effort and Linux-only;
 macOS/lsof, other process-tree discovery, TUI work, and repository-format changes
 remain out of scope.

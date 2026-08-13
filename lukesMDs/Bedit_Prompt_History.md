@@ -107,3 +107,12 @@ migration. It is intentionally not a verbatim conversation transcript.
     unsupported same-session workflows, interoperability, prior gates, and a
     separate commit. Defer macOS/lsof, TUI work, format changes, Perl removal,
     and push.
+
+19. Request a repeat of the first two items from the Stage 8C final report.
+
+20. Report the Stage 8C background suite as hung. Require diagnosis of the exact
+    boundary and remaining processes before broad reruns, cleanup of any editor
+    or test processes, classification of the cause, bounded timeouts for every
+    real-editor boundary, a focused fix and verification, then one full Stage 8C
+    run before resuming final gates. Do not mask the cause with longer sleeps or
+    begin macOS/TUI work.
