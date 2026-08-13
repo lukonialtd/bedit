@@ -5,10 +5,14 @@ use std::env;
 use std::fs;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "macos", test))]
+use std::process::Stdio;
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
+#[cfg(any(target_os = "macos", test))]
+use std::{ffi::OsString, io::Read};
 
 pub struct WrapperSpec {
     pub wrapper: &'static str,
@@ -55,6 +59,102 @@ enum DiscoveryProfile {
     Vim,
     Nano,
     Emacs,
+}
+
+trait OpenFileDiscovery {
+    fn discover_open_files(&self, editor_pid: u32) -> io::Result<Vec<PathBuf>>;
+}
+
+#[cfg(target_os = "linux")]
+struct ProcDiscovery;
+
+#[cfg(target_os = "linux")]
+impl OpenFileDiscovery for ProcDiscovery {
+    fn discover_open_files(&self, editor_pid: u32) -> io::Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        for entry in fs::read_dir(format!("/proc/{editor_pid}/fd"))? {
+            let Ok(entry) = entry else { continue };
+            if !discoverable_fd_name(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            if let Ok(path) = fs::read_link(entry.path()) {
+                paths.push(path);
+            }
+        }
+        Ok(paths)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+struct LsofDiscovery {
+    executable: PathBuf,
+    timeout: Duration,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl LsofDiscovery {
+    fn new(executable: PathBuf, timeout: Duration) -> Self {
+        Self {
+            executable,
+            timeout,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl OpenFileDiscovery for LsofDiscovery {
+    fn discover_open_files(&self, editor_pid: u32) -> io::Result<Vec<PathBuf>> {
+        use std::os::unix::process::CommandExt;
+
+        let mut command = Command::new(&self.executable);
+        command
+            .arg("-Fn")
+            .arg("-p")
+            .arg(editor_pid.to_string())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setpgid(0, 0) == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                }
+            });
+        }
+        let mut child = command.spawn()?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("lsof stdout unavailable"))?;
+        let reader = thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut stdout = stdout;
+            stdout.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let deadline = Instant::now() + self.timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "lsof timed out"));
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let output = reader
+            .join()
+            .map_err(|_| io::Error::other("lsof output reader failed"))??;
+        if !status.success() {
+            return Err(io::Error::other(format!("lsof exited with {status}")));
+        }
+        Ok(parse_lsof_paths(&output))
+    }
 }
 
 struct TerminalState(Option<libc::termios>);
@@ -128,20 +228,27 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     let interval = poll_interval();
     let discovery_profile = cfg!(target_os = "linux")
         .then(|| discovery_profile(spec.wrapper))
-        .flatten();
+        .flatten()
+        .or_else(|| {
+            cfg!(target_os = "macos")
+                .then(|| discovery_profile(spec.wrapper))
+                .flatten()
+        });
+    let discovery = discovery_profile.and_then(platform_discovery);
     let discovery_interval = discovery_profile.map(|_| discovery_interval());
     let session_interval = discovery_interval.map_or(interval, |value| value.min(interval));
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let discovery_roots =
-        discovery_profile.map_or_else(Vec::new, |profile| discovery_roots(profile, &home));
+        discovery_profile.map_or_else(Vec::new, |profile| platform_discovery_roots(profile, &home));
     let mut last_discovery = Instant::now()
         .checked_sub(discovery_interval.unwrap_or_default())
         .unwrap_or_else(Instant::now);
     let status = 'session: loop {
-        if let Some(profile) = discovery_profile {
+        if let (Some(profile), Some(discovery)) = (discovery_profile, discovery.as_deref()) {
             if discovery_interval.is_some_and(|value| last_discovery.elapsed() >= value) {
                 let _ = discover_tracks(
                     &store,
+                    discovery,
                     editor_pid,
                     profile,
                     &home,
@@ -358,9 +465,9 @@ fn excluded(store: &Store, path: &Path, leaf: &str) -> bool {
         .any(|pattern| wildcard(pattern, &path.to_string_lossy()) || wildcard(pattern, leaf))
 }
 
-#[cfg(target_os = "linux")]
 fn discover_tracks(
     store: &Store,
+    discovery: &dyn OpenFileDiscovery,
     editor_pid: u32,
     profile: DiscoveryProfile,
     home: &Path,
@@ -371,14 +478,7 @@ fn discover_tracks(
         .iter()
         .filter_map(|track| fs::canonicalize(&track.path).ok())
         .collect();
-    for entry in fs::read_dir(format!("/proc/{editor_pid}/fd"))? {
-        let Ok(entry) = entry else { continue };
-        if !discoverable_fd_name(&entry.file_name().to_string_lossy()) {
-            continue;
-        }
-        let Ok(target) = fs::read_link(entry.path()) else {
-            continue;
-        };
+    for target in discovery.discover_open_files(editor_pid)? {
         let Ok(metadata) = fs::metadata(&target) else {
             continue;
         };
@@ -432,20 +532,58 @@ fn discover_tracks(
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn discoverable_fd_name(name: &str) -> bool {
     !matches!(name, "0" | "1" | "2")
 }
 
-#[cfg(not(target_os = "linux"))]
-fn discover_tracks(
-    _store: &Store,
-    _editor_pid: u32,
-    _profile: DiscoveryProfile,
-    _home: &Path,
-    _vim_roots: &[PathBuf],
-    _tracks: &mut Vec<Track>,
-) -> io::Result<()> {
-    Ok(())
+#[cfg(any(target_os = "macos", test))]
+fn parse_lsof_paths(output: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut paths = Vec::new();
+    let mut accept_name = false;
+    for line in output.split(|byte| *byte == b'\n') {
+        let Some((&field, value)) = line.split_first() else {
+            continue;
+        };
+        match field {
+            b'f' => {
+                accept_name = std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .is_some_and(|fd| fd > 2);
+            }
+            b'n' if accept_name && value.starts_with(b"/") => {
+                let path = PathBuf::from(OsString::from_vec(value.to_vec()));
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+                accept_name = false;
+            }
+            b'p' => accept_name = false,
+            _ => {}
+        }
+    }
+    paths
+}
+
+fn platform_discovery(_profile: DiscoveryProfile) -> Option<Box<dyn OpenFileDiscovery>> {
+    #[cfg(target_os = "linux")]
+    {
+        return Some(Box::new(ProcDiscovery));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let executable =
+            env::var_os("BEDIT_LSOF").map_or_else(|| PathBuf::from("lsof"), PathBuf::from);
+        return Some(Box::new(LsofDiscovery::new(
+            executable,
+            Duration::from_secs(2),
+        )));
+    }
+    #[allow(unreachable_code)]
+    None
 }
 
 #[cfg(test)]
@@ -492,6 +630,9 @@ fn profiled_discovery_candidate(
         .iter()
         .any(|root| path.starts_with(root))
     {
+        return Err(DiscoveryRejection::PseudoFilesystem);
+    }
+    if cfg!(target_os = "macos") && macos_system_asset(&path) {
         return Err(DiscoveryRejection::PseudoFilesystem);
     }
     let config = store.config();
@@ -636,6 +777,43 @@ fn discovery_roots(profile: DiscoveryProfile, home: &Path) -> Vec<PathBuf> {
     roots
 }
 
+fn macos_discovery_roots(profile: DiscoveryProfile, home: &Path) -> Vec<PathBuf> {
+    let mut roots = discovery_roots(profile, home);
+    match profile {
+        DiscoveryProfile::Vim => {
+            roots.push(PathBuf::from("/Applications/MacVim.app/Contents"));
+            roots.push(PathBuf::from("/Applications/Vim.app/Contents"));
+        }
+        DiscoveryProfile::Nano => {
+            roots.push(PathBuf::from("/opt/homebrew/share/nano"));
+            roots.push(PathBuf::from("/usr/local/share/nano"));
+        }
+        DiscoveryProfile::Emacs => {
+            roots.push(PathBuf::from("/Applications/Emacs.app/Contents"));
+            roots.push(PathBuf::from("/Applications/Aquamacs.app/Contents"));
+            roots.push(PathBuf::from("/Library/Application Support/Emacs"));
+        }
+    }
+    roots
+}
+
+fn macos_system_asset(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    path.starts_with("/System/Library")
+        || path.starts_with("/usr/lib")
+        || path.starts_with("/private/var/run")
+        || ((path.starts_with("/private/var/folders") || path.starts_with("/var/folders"))
+            && text.contains("/T/"))
+}
+
+fn platform_discovery_roots(profile: DiscoveryProfile, home: &Path) -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        macos_discovery_roots(profile, home)
+    } else {
+        discovery_roots(profile, home)
+    }
+}
+
 fn wildcard(pattern: &str, value: &str) -> bool {
     if let Some((left, right)) = pattern.split_once('*') {
         value.starts_with(left) && value.ends_with(right)
@@ -654,12 +832,23 @@ fn poll_interval() -> Duration {
 }
 
 fn discovery_interval() -> Duration {
-    env::var("BEDIT_DISCOVERY_SECS")
-        .ok()
+    let configured = env::var("BEDIT_DISCOVERY_SECS").ok();
+    if cfg!(target_os = "macos") {
+        macos_discovery_interval(configured.as_deref())
+    } else {
+        parse_discovery_interval(configured.as_deref()).unwrap_or(Duration::from_millis(5))
+    }
+}
+
+fn macos_discovery_interval(configured: Option<&str>) -> Duration {
+    parse_discovery_interval(configured).unwrap_or(Duration::from_millis(300))
+}
+
+fn parse_discovery_interval(configured: Option<&str>) -> Option<Duration> {
+    configured
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0)
         .map(Duration::from_secs_f64)
-        .unwrap_or(Duration::from_millis(5))
 }
 
 fn splash(delay: bool) {
@@ -946,5 +1135,112 @@ mod tests {
             .is_err());
         }
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn parses_machine_lsof_records_conservatively() {
+        let output = b"p42\nf0\nn/dev/null\nf3\nn/Users/alice/My Project/a.txt\nf4\nn/Users/alice/na\xC3\xAFve.txt\nf4\nn/Users/alice/na\xC3\xAFve.txt\nfcwd\nn/Users/alice/My Project\nf5\nnrelative.txt\nfbroken\nn/tmp/ignored\n";
+        assert_eq!(
+            parse_lsof_paths(output),
+            vec![
+                PathBuf::from("/Users/alice/My Project/a.txt"),
+                PathBuf::from("/Users/alice/na\u{00ef}ve.txt"),
+            ]
+        );
+    }
+
+    #[test]
+    fn lsof_backend_reports_missing_failure_and_timeout() {
+        let missing = LsofDiscovery::new(
+            PathBuf::from("/definitely/missing/bedit-lsof"),
+            Duration::from_millis(50),
+        );
+        assert_eq!(
+            missing.discover_open_files(42).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+
+        let failure = LsofDiscovery::new(PathBuf::from("/bin/false"), Duration::from_secs(1));
+        assert_eq!(
+            failure.discover_open_files(42).unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+
+        use std::os::unix::fs::PermissionsExt;
+        let success = env::temp_dir().join(format!("bedit-good-lsof-{}", std::process::id()));
+        fs::write(
+            &success,
+            b"#!/bin/sh\n[ \"$1\" = -Fn ] && [ \"$2\" = -p ] && [ \"$3\" = 42 ] || exit 9\nprintf 'p42\\nf3\\nn/Users/alice/Project/file with spaces.txt\\n'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&success, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            LsofDiscovery::new(success.clone(), Duration::from_secs(1))
+                .discover_open_files(42)
+                .unwrap(),
+            vec![PathBuf::from("/Users/alice/Project/file with spaces.txt")]
+        );
+        fs::remove_file(success).unwrap();
+
+        let helper = env::temp_dir().join(format!("bedit-slow-lsof-{}", std::process::id()));
+        fs::write(&helper, b"#!/bin/sh\nsleep 5\n").unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        let timeout = LsofDiscovery::new(helper.clone(), Duration::from_millis(20));
+        let started = Instant::now();
+        assert_eq!(
+            timeout.discover_open_files(42).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        fs::remove_file(helper).unwrap();
+    }
+
+    #[test]
+    fn macos_discovery_uses_human_scale_cadence_and_filters_system_assets() {
+        assert_eq!(macos_discovery_interval(None), Duration::from_millis(300));
+        assert_eq!(
+            macos_discovery_interval(Some("0.125")),
+            Duration::from_millis(125)
+        );
+
+        let base = env::temp_dir().join(format!("bedit-macos-filter-{}", std::process::id()));
+        let home = base.join("Users/alice");
+        let work = home.join("Project");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(base.join("store/access")).unwrap();
+        let store = discovery_store(&base);
+        let user = work.join("normal file.el");
+        fs::write(&user, b"user\n").unwrap();
+        assert!(profiled_discovery_candidate(
+            &store,
+            DiscoveryProfile::Emacs,
+            &home,
+            &macos_discovery_roots(DiscoveryProfile::Emacs, &home),
+            &[],
+            &user,
+            &fs::metadata(&user).unwrap()
+        )
+        .is_ok());
+        assert!(macos_system_asset(Path::new(
+            "/System/Library/Frameworks/AppKit.framework/AppKit"
+        )));
+        assert!(!macos_system_asset(Path::new(
+            "/Volumes/Project/ordinary.txt"
+        )));
+        assert!(!macos_system_asset(Path::new(
+            "/private/var/folders/project/ordinary.txt"
+        )));
+        assert!(macos_system_asset(Path::new(
+            "/private/var/folders/ab/cd/T/emacs-temp"
+        )));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_platform_selects_lsof_discovery_for_supported_profiles() {
+        assert!(platform_discovery(DiscoveryProfile::Vim).is_some());
+        assert!(platform_discovery(DiscoveryProfile::Nano).is_some());
+        assert!(platform_discovery(DiscoveryProfile::Emacs).is_some());
     }
 }

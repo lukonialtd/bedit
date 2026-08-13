@@ -116,3 +116,19 @@ migration. It is intentionally not a verbatim conversation transcript.
     real-editor boundary, a focused fix and verification, then one full Stage 8C
     run before resuming final gates. Do not mask the cause with longer sleeps or
     begin macOS/TUI work.
+
+21. Approve Stage 8D macOS dynamic in-editor discovery by adding a bounded,
+    low-cadence platform backend (prefer machine-readable `lsof`) behind the
+    shared discovery/filter/watcher architecture. Require conservative shared
+    and macOS-specific filtering, graceful failure, platform-gated parser and
+    adapter tests, bounded real-editor boundaries, and all Linux regressions.
+    On a non-macOS host, leave the work uncommitted and explicitly unverified
+    with a Mac verification handoff; defer TUI work, format changes, Perl
+    removal, new commands, push, and merge.
+
+22. Authorize preserving the Linux-tested Stage 8D work in a provisional commit
+    while no Mac is available. Keep the documentation and report explicit that
+    real macOS editor boundaries and final Stage 8D acceptance remain deferred;
+    run all Rust and applicable Linux Stage 4–8C gates, confirm the Stage 8D
+    script's expected Linux skip, commit with the requested provisional message,
+    do not push, and leave the worktree clean.
