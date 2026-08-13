@@ -1,0 +1,380 @@
+#!/usr/bin/env perl
+use strict; use warnings;
+use File::Path qw(make_path);
+use Cwd qw(abs_path getcwd);
+use File::Basename qw(dirname basename);
+use POSIX qw(strftime);
+
+my $SEP='::_::';
+my $WRAPPER='bed';
+my $EDITOR='ed';
+
+sub msg {
+  my ($m)=@_;
+  print "bedit: $m\n";
+}
+
+sub home {
+  return $ENV{BEDIT_HOME} if defined $ENV{BEDIT_HOME} && $ENV{BEDIT_HOME} ne '';
+  return "$ENV{HOME}/bedit" if defined $ENV{HOME} && $ENV{HOME} ne '';
+  my @pw=getpwuid($<);
+  return "$pw[7]/bedit" if @pw;
+  die "no home\n";
+}
+
+my $ROOT=home();
+
+my %C=(
+  Access              => "$ROOT/access",
+  Backups             => "$ROOT/backups",
+  Edits               => "$ROOT/edits",
+  Dirs                => "$ROOT/dirs",
+  keepBackupIfNoEdit  => 1,
+  ColorDiff           => 1,
+  DiffTailLines       => 20,
+  EnableEditorLocks   => 0,
+  exclude             => '*.log,*::_::a,*::_::b,*::_::d'
+);
+
+sub expand_home_path {
+  my ($v)=@_;
+  return $v unless defined $v;
+  my $home = defined $ENV{HOME} && $ENV{HOME} ne '' ? $ENV{HOME} : (getpwuid($<))[7];
+  return $v unless defined $home && $home ne '';
+  $v =~ s{^~(?=/|$)}{$home};
+  return $v;
+}
+
+sub load_config {
+  my ($file)=@_;
+  return unless defined $file && -f $file;
+
+  open(my $fh,'<',$file) or die "cannot read $file\n";
+  while (my $line = <$fh>) {
+    chomp($line);
+    $line =~ s/\r$//;
+    $line =~ s/^\s+//;
+    $line =~ s/\s+$//;
+    next if $line eq '' || $line =~ /^\#/;
+    next unless $line =~ /^([A-Za-z][A-Za-z0-9_]*)=(.*)$/;
+
+    my ($k,$v)=($1,$2);
+    $v =~ s/^\s+//;
+    $v =~ s/\s+$//;
+    $v = expand_home_path($v);
+
+    if ($k =~ /^(Access|Backups|Edits|Dirs)$/) {
+      $C{$k} = $v;
+    } elsif ($k =~ /^(keepBackupIfNoEdit|ColorDiff|DiffTailLines|EnableEditorLocks)$/) {
+      $C{$k} = $v;
+    } elsif ($k eq 'exclude') {
+      $C{$k} = $v;
+    }
+  }
+  close($fh);
+}
+
+load_config(expand_home_path('~/.bedit'));
+
+for my $d ($C{Access},$C{Backups},$C{Edits},$C{Dirs}) {
+  make_path($d) unless -d $d;
+}
+
+sub res {
+  my($a)=@_;
+  die "no file\n" unless defined $a && $a ne '';
+  my $f=($a=~m{^/})?$a:getcwd()."/$a";
+  my $b=dirname($f);
+  my $l=basename($f);
+  my $r=abs_path($b);
+  $b=$r if defined $r;
+  return("$b/$l",$b,$l);
+}
+
+sub key {
+  my $b=shift;
+  $b =~ s{^/}{};
+  $b =~ s{/+}{_}g;
+  $b =~ s{[^A-Za-z0-9._-]}{_}g;
+  return $b eq '' ? 'root' : $b;
+}
+
+sub latest {
+  my($k,$l)=@_;
+  my $m=0;
+  opendir(my $dh,$C{Backups}) or return 0;
+  while(my $f=readdir($dh)){
+    next unless $f =~ /^(.*?)\Q$SEP\E(.*?)\Q$SEP\E(\d+)\Q$SEP\Eb$/;
+    $m=$3 if $1 eq $k && $2 eq $l && $3>$m;
+  }
+  closedir($dh);
+  return $m;
+}
+
+sub meta {
+  my($k,$b)=@_;
+  my $d="$C{Dirs}/$k";
+  make_path($d) unless -d $d;
+  open(my $fh,'>',"$d/.branch") or die "cannot write branch meta\n";
+  print $fh "$b\n";
+  close($fh);
+}
+
+sub linki {
+  my($kind,$k,$l,$r,$p)=@_;
+  my $d="$C{Dirs}/$k";
+  make_path($d) unless -d $d;
+  my $ln="$d/$l$SEP$r$SEP$kind";
+  unlink $ln if -e $ln || -l $ln;
+  symlink($p,$ln);
+}
+
+sub diffu {
+  my($l,$r,$ll,$rl)=@_;
+  my $t=qx(diff -u -- "$l" "$r");
+  my $s=$? >> 8;
+  die "diff failed\n" if $s>1;
+  $t =~ s{^\Q--- $l\E}{--- $ll}m;
+  $t =~ s{^\Q\+\+\+ $r\E}{+++ $rl}m;
+  return $t;
+}
+
+sub excluded {
+  my($path,$leaf)=@_;
+  my @p=grep { $_ ne '' } split(/\s*,\s*/,($C{exclude}//''));
+  for my $pat (@p){
+    my $re=quotemeta($pat);
+    $re =~ s/\\\*/.*/g;
+    return 1 if $path =~ /^$re$/ || $leaf =~ /^$re$/;
+  }
+  return 0;
+}
+
+sub revision_backup_path { my ($k,$l,$r)=@_; return "$C{Backups}/$k$SEP$l$SEP$r$SEP".'b'; }
+sub revision_diff_path   { my ($k,$l,$r)=@_; return "$C{Edits}/$k$SEP$l$SEP$r$SEP".'d'; }
+
+sub write_rev {
+  my($full,$b,$l,$editor,$src,$diff)=@_;
+  my $k=key($b);
+  meta($k,$b);
+  my $r=latest($k,$l)+1;
+  my $t=time();
+  my $a="$C{Access}/$k$SEP$l$SEP$r$SEP".'a';
+  open(my $af,'>',$a) or die "cannot write access record\n";
+  print $af "$t\t".strftime('%Y-%m-%d %H:%M:%S %z',gmtime($t))."\t$full\t$editor\n";
+  close($af);
+  linki('a',$k,$l,$r,$a);
+
+  my $bp=revision_backup_path($k,$l,$r);
+  system('cp','--',$src,$bp)==0 or die "backup failed to $bp\n";
+  linki('b',$k,$l,$r,$bp);
+
+  if(defined $diff && length($diff)){
+    my $df=revision_diff_path($k,$l,$r);
+    open(my $fh,'>',$df) or die "cannot write diff record\n";
+    print $fh $diff;
+    close($fh);
+    linki('d',$k,$l,$r,$df);
+  }
+  return $r;
+}
+
+sub option_takes_value {
+  my ($arg)=@_;
+  return 1 if $arg =~ /^-(?:t|T|u|U|i|p)$/;
+  return 1 if $arg =~ /^-(?:c|S)$/;
+  return 1 if $arg eq '-o' || $arg eq '-O';
+  return 0;
+}
+
+sub collect_file_targets {
+  my (@args)=@_;
+  my @targets;
+  my $consume_next = 0;
+
+  for my $arg (@args) {
+    if ($consume_next) {
+      $consume_next = 0;
+      next;
+    }
+    if ($arg eq '--') {
+      next;
+    }
+    if ($arg =~ /^\+/) {
+      next;
+    }
+    if (option_takes_value($arg)) {
+      $consume_next = 1;
+      next;
+    }
+    if ($arg =~ /^-/) {
+      next;
+    }
+    push @targets, $arg;
+  }
+  return @targets;
+}
+
+sub file_sig {
+  my ($f)=@_;
+  return undef unless -e $f;
+  my @s = stat($f);
+  return join(':', $s[9], $s[7]);
+}
+
+sub append_blob {
+  my ($log, $blob)=@_;
+  open(my $fh,'>>',$log) or return;
+  print $fh $blob;
+  close($fh);
+}
+
+sub append_log {
+  my ($log, $line)=@_;
+  append_blob($log, "bedit: $line\n");
+}
+
+sub process_track {
+  my ($t, $editor_name, $log, $final)=@_;
+
+  my $sig = file_sig($t->{file});
+  return unless defined $sig;
+
+  if (!$final) {
+    return if defined $t->{last_sig} && $sig eq $t->{last_sig};
+    select(undef, undef, undef, 0.02);
+    my $sig2 = file_sig($t->{file});
+    return unless defined $sig2;
+    $sig = $sig2;
+    return if defined $t->{last_sig} && $sig eq $t->{last_sig};
+  }
+
+  my $d = '';
+  my $diff_ok = eval {
+    $d = diffu($t->{base}, $t->{file}, $t->{base}, $t->{file});
+    1;
+  };
+
+  if (!$diff_ok) {
+    my $r = write_rev($t->{file}, $t->{branch}, $t->{leaf}, $editor_name, $t->{file}, '');
+    append_log($log, "warning: diff failed for $t->{leaf}; saved backup-only revision $r");
+    system('cp','--',$t->{file},$t->{base}) == 0
+      or append_log($log, "warning: cannot refresh baseline for $t->{leaf}");
+    $t->{seen_any} = 1;
+    $t->{last_sig} = file_sig($t->{file});
+    return;
+  }
+
+  if (length $d) {
+    my @l = split /\n/, $d;
+    my $n = $C{DiffTailLines};
+    $n = 20 unless defined $n && $n =~ /^\d+$/;
+    @l = @l[-$n..-1] if @l > $n;
+
+    my $blob = '';
+    for my $line (@l) {
+      $blob .= $line . "\n";
+    }
+    append_blob($log, $blob) if length $blob;
+
+    my $r = write_rev($t->{file}, $t->{branch}, $t->{leaf}, $editor_name, $t->{base}, $d);
+    append_log($log, "accessed and edited $t->{leaf}, revision $r");
+    system('cp','--',$t->{file},$t->{base}) == 0 or die "cannot refresh baseline\n";
+    $t->{seen_any} = 1;
+    $t->{last_sig} = file_sig($t->{file});
+    return;
+  }
+
+  if ($final && !$t->{seen_any} && $C{keepBackupIfNoEdit}) {
+    my $r = write_rev($t->{file}, $t->{branch}, $t->{leaf}, $editor_name, $t->{base}, '');
+    append_log($log, "accessed but didn't edit $t->{leaf}, revision $r");
+    $t->{seen_any} = 1;
+    $t->{last_sig} = file_sig($t->{file});
+    return;
+  }
+
+  $t->{last_sig} = $sig;
+}
+
+sub watch_loop {
+  my ($tracks, $editor_name, $stopfile, $log)=@_;
+  while (!-e $stopfile) {
+    for my $t (@$tracks) {
+      process_track($t, $editor_name, $log, 0);
+    }
+    select(undef, undef, undef, 0.02);
+  }
+  for my $t (@$tracks) {
+    process_track($t, $editor_name, $log, 1);
+  }
+  exit 0;
+}
+
+my @editor_args = @ARGV;
+my @file_targets = collect_file_targets(@editor_args);
+
+my @tracked;
+my $idx = 0;
+
+for my $arg (@file_targets) {
+  my ($f,$b,$l)=res($arg);
+  next if -d $f;
+  next if excluded($f,$l);
+
+  if (!-e $f) {
+    open(my $fh,'>',$f) or die "cannot create $f\n";
+    close($fh);
+  }
+
+  $idx++;
+  my $base = "$ROOT/.watch-base-$$-$idx-$l";
+  system('cp','--',$f,$base)==0 or die "cannot snapshot $f\n";
+
+  push @tracked, {
+    file     => $f,
+    branch   => $b,
+    leaf     => $l,
+    base     => $base,
+    last_sig => file_sig($f),
+    seen_any => 0,
+  };
+}
+
+my $editor = $ENV{BEDIT_EDITOR} || $ENV{EDITOR} || $EDITOR;
+my $stopfile = "$ROOT/.watch-stop-$$";
+my $logfile  = "$ROOT/.watch-log-$$";
+
+my $watcher = 0;
+if (@tracked) {
+  $watcher = fork();
+  die "fork failed\n" unless defined $watcher;
+  if ($watcher == 0) {
+    watch_loop(\@tracked, $editor, $stopfile, $logfile);
+  }
+}
+
+system($editor, @editor_args);
+my $rc = $? >> 8;
+
+if ($watcher) {
+  open(my $sf,'>',$stopfile);
+  close($sf);
+  waitpid($watcher, 0);
+
+  if (-f $logfile) {
+    open(my $lf,'<',$logfile);
+    while (my $line = <$lf>) {
+      print $line;
+    }
+    close($lf);
+    unlink $logfile;
+  }
+
+  unlink $stopfile if -e $stopfile;
+
+  for my $t (@tracked) {
+    unlink $t->{base} if -e $t->{base};
+  }
+}
+
+exit($rc);

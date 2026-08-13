@@ -71,3 +71,11 @@ migration. It is intentionally not a verbatim conversation transcript.
     interoperability, and unrelated-file exclusion. Fix only a demonstrated Emacs
     parity defect, rerun all gates, commit the focused fix if needed, and stop
     before Stage 7 without pushing.
+
+13. Approve Stage 7 shadow/cutover from accepted Stage 6.1. Make all six normal
+    commands route to Rust while retaining intact, explicit Perl reference and
+    rollback commands. Require isolated, idempotent installation; tested
+    rollback and re-cutover that change routing only; visible Rust failures with
+    no automatic fallback; full CLI/wrapper shadow parity and store
+    interoperability; documentation and a dedicated cutover suite. Do not start
+    Stage 8, dynamic discovery, or the bare-bedit TUI, and do not push or merge.

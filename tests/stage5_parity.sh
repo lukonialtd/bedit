@@ -4,7 +4,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TMP=$(mktemp -d /tmp/bedit-stage5.XXXXXX)
 trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT HUP INT TERM
-PERL="$ROOT/bin/bedit"
+PERL="$ROOT/bin/bedit-perl"
 RUST=${BEDIT_RUST_BIN-}
 
 key() { printf '%s' "$1" | sed 's,^/,,' | sed 's,/,_,g; s,[^A-Za-z0-9._-],_,g'; }

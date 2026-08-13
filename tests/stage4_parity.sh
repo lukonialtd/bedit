@@ -45,7 +45,7 @@ printf 'other\n' > "$OTHER/a.txt"
 printf 'untracked\n' > "$LOCAL/untracked.txt"
 
 export BEDIT_HOME="$STORE" HOME="$TMP" TZ=UTC LC_ALL=C
-PERL="$ROOT/bin/bedit"
+PERL="$ROOT/bin/bedit-perl"
 RUST=${BEDIT_RUST_BIN-}
 
 expect() {

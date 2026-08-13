@@ -20,7 +20,7 @@ fn fixture() -> (PathBuf, PathBuf) {
     let file = work.join("a.txt");
     fs::write(&file, "before\n").unwrap();
     let script = b"1c\nafter\n.\nw\nq\n";
-    let mut child = Command::new(format!("{}/bin/bed", env!("CARGO_MANIFEST_DIR")))
+    let mut child = Command::new(format!("{}/bin/bed-perl", env!("CARGO_MANIFEST_DIR")))
         .arg(&file)
         .env("BEDIT_HOME", &store)
         .env("HOME", &root)

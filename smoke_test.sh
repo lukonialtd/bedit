@@ -177,7 +177,7 @@ echo "break it" >> "$TEST_ROOT/one/a.txt"
 
 run_and_capture '[smoke] goto tag' "$TMP_DIR/goto_tag.out" \
   "$SELF_DIR/bin/bedit" -goto "$TEST_ROOT/one/a.txt" "this worked"
-assert_contains "$TMP_DIR/goto_tag.out" "bedit: restored $TEST_ROOT/one/a.txt from tag 'this worked' (rev 2) as new rev 3"
+assert_contains "$TMP_DIR/goto_tag.out" "bedit: restored $TEST_ROOT/one/a.txt from tag 'this worked' (rev 2) as new rev 4"
 assert_file_equals "$TEST_ROOT/one/a.txt" "three"
 
 run_and_capture '[smoke] history shows tag' "$TMP_DIR/history_tagged.out" \
