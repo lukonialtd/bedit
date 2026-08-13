@@ -166,3 +166,14 @@ migration. It is intentionally not a verbatim conversation transcript.
     routing, actor metadata, an interactive and unattended installer policy, an
     isolated test matrix, all Rust/editor gates, and a separate commit. Defer the
     TUI, macOS verification, new editors, Perl, format migration, and push.
+
+27. Approve the first keyboard-first Bedit terminal UI. Route bare interactive
+    `bedit` to a ratatui/crossterm WHERE/WHEN/WHAT-CHANGED interface while keeping
+    every explicit CLI command and bare non-TTY behavior script-safe. Require a
+    testable terminal-independent state model, repository tree, timeline, diff
+    marking, inspection, historical search, global activity, tagging, confirmed
+    safe goto/restore, protected external-editor suspension, help/status views,
+    robust terminal restoration, small-terminal handling, direct Rust core API
+    use, bounded PTY coverage, all existing gates, and a distinct commit. Defer
+    mouse/plugins/themes, GUI/server work, editors, repository-format changes,
+    and macOS discovery verification.

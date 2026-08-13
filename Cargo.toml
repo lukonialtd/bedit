@@ -10,4 +10,6 @@ name = "bedit"
 path = "src/lib.rs"
 
 [dependencies]
+crossterm = "0.28"
 libc = "0.2"
+ratatui = "0.29"

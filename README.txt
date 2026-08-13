@@ -10,6 +10,10 @@ Bedit is implemented in Rust. The active command set is:
   bpico  Pico wrapper
   bemacs Emacs wrapper
 
+Run bare `bedit` in a terminal for the interactive repository/history/diff UI.
+Existing options such as `bedit -h`, `-s`, `-d`, `-tag`, and `-goto` remain
+available unchanged for scripts and direct use. Press `?` in the UI for keys.
+
 Install system-wide with:
 
   sudo ./install_bedit.sh --prefix /usr/local

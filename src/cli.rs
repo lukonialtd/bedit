@@ -269,24 +269,31 @@ fn restore(store: &Store, flag: &str, args: &[String]) -> Result<(), CliError> {
     let suffix = &flag[2..];
     let want_backup = suffix.is_empty() || suffix.contains('b');
     let want_diff = suffix.contains('d');
+    if want_backup {
+        let editor = if want_diff {
+            "restore-rendered"
+        } else {
+            "restore-backup"
+        };
+        let created = mutation::restore_revision(store, revision, want_diff, editor)
+            .map_err(|_| CliError::raw("restore failed\n", 255))?;
+        warn_fallback(&path, created.number, created.backup_only_fallback);
+        println!(
+            "restored {} from rev {} as new rev {}",
+            path.display(),
+            number,
+            created.number
+        );
+        return Ok(());
+    }
     let live = fs::read(&path).map_err(|_| CliError::raw("Target file not found\n", 255))?;
     let target = match (want_backup, want_diff) {
-        (true, false) => {
-            fs::read(&revision.backup).map_err(|_| CliError::raw("Revision not found\n", 2))?
-        }
-        (true, true) => store
-            .render(revision)
-            .map_err(|_| CliError::raw("cannot apply diff\n", 255))?,
         (false, true) => restore_diff_target(revision, &live)?,
         _ => return Err(CliError::raw(USAGE, 255)),
     };
     preserve_if_needed(store, &path, &selected, &live)?;
     mutation::replace_live(&path, &target).map_err(|_| CliError::raw("restore failed\n", 255))?;
-    let editor = match (want_backup, want_diff) {
-        (true, true) => "restore-rendered",
-        (false, true) => "restore-diff",
-        _ => "restore-backup",
-    };
+    let editor = "restore-diff";
     let created = publish_replaced_state(store, &path, editor, &live, &target)?;
     warn_fallback(&path, created.number, created.backup_only_fallback);
     println!(
@@ -351,14 +358,8 @@ fn goto(store: &Store, args: &[String]) -> Result<(), CliError> {
         .iter()
         .find(|r| r.tag.as_deref() == Some(needle.as_str()))
         .ok_or_else(|| CliError::raw("Tag not found\n", 255))?;
-    let target = store
-        .render(revision)
-        .map_err(|_| CliError::raw("cannot render tagged revision\n", 255))?;
-    let live = fs::read(&path).map_err(|_| CliError::raw("Target file not found\n", 255))?;
-    preserve_if_needed(store, &path, &selected, &live)?;
-    mutation::replace_live(&path, &target)
+    let created = mutation::restore_revision(store, revision, true, "goto")
         .map_err(|_| CliError::raw("cannot write target\n", 255))?;
-    let created = publish_replaced_state(store, &path, "goto", &live, &target)?;
     warn_fallback(&path, created.number, created.backup_only_fallback);
     println!(
         "bedit: restored {} from tag '{}' (rev {}) as new rev {}",

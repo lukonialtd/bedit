@@ -88,6 +88,42 @@ pub fn replace_live(path: &Path, data: &[u8]) -> io::Result<()> {
     result
 }
 
+pub fn restore_revision(
+    store: &Store,
+    revision: &Revision,
+    rendered: bool,
+    editor: &str,
+) -> io::Result<CreatedRevision> {
+    let path = &revision.access.path;
+    let live = fs::read(path)?;
+    let mut same_file: Vec<_> = store
+        .revisions()?
+        .into_iter()
+        .filter(|r| r.access.path == *path)
+        .collect();
+    same_file.sort_by_key(|r| r.number);
+    let latest = same_file
+        .last()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "revision not found"))?;
+    let represented = store.render(latest)?;
+    if represented != live {
+        create_revision(store, path, "sync", &represented, &live)?;
+    }
+    let target = if rendered {
+        store.render(revision)?
+    } else {
+        fs::read(&revision.backup)?
+    };
+    replace_live(path, &target)?;
+    match create_revision(store, path, editor, &live, &target) {
+        Ok(created) => Ok(created),
+        Err(error) => {
+            let _ = replace_live(path, &live);
+            Err(error)
+        }
+    }
+}
+
 fn publish_revision(
     store: &Store,
     full: &Path,
