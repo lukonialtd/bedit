@@ -1,4 +1,4 @@
-Bedit Rust migration — Stage 8B
+Bedit Rust migration — Stage 8C
 
 Contents:
 - Rust-default editor wrappers: bed, bvi, bnano, bemacs, bpico
@@ -21,6 +21,7 @@ only the six default symlinks. The *-perl commands always invoke the preserved
 Perl reference. Rust failures are visible; there is no automatic Perl fallback.
 
 Stage 8A hardened wrapper failure cleanup, restore rollback, installer routing,
-and malformed-environment errors. Stage 8B adds conservative Linux-only dynamic
-file discovery to bvi. The other wrappers, macOS discovery, and the future
-bare-bedit TUI remain deferred.
+and malformed-environment errors. Stages 8B–8C add conservative Linux-only
+dynamic file discovery to bvi, bnano, and bemacs. GNU ed and this host's
+Pico-compatibility mode have no pollable second-file editing boundary. macOS
+discovery and the future bare-bedit TUI remain deferred.

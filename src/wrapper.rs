@@ -50,6 +50,13 @@ enum DiscoveryRejection {
     InvalidPath,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiscoveryProfile {
+    Vim,
+    Nano,
+    Emacs,
+}
+
 struct TerminalState(Option<libc::termios>);
 
 impl TerminalState {
@@ -119,18 +126,30 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     let editor_pid = child.id();
     CHILD_PID.store(editor_pid as i32, Ordering::SeqCst);
     let interval = poll_interval();
-    let discovery_interval =
-        (spec.wrapper == "bvi" && cfg!(target_os = "linux")).then(discovery_interval);
+    let discovery_profile = cfg!(target_os = "linux")
+        .then(|| discovery_profile(spec.wrapper))
+        .flatten();
+    let discovery_interval = discovery_profile.map(|_| discovery_interval());
     let session_interval = discovery_interval.map_or(interval, |value| value.min(interval));
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let vim_roots = vim_roots(&home);
+    let discovery_roots =
+        discovery_profile.map_or_else(Vec::new, |profile| discovery_roots(profile, &home));
     let mut last_discovery = Instant::now()
         .checked_sub(discovery_interval.unwrap_or_default())
         .unwrap_or_else(Instant::now);
     let status = 'session: loop {
-        if discovery_interval.is_some_and(|value| last_discovery.elapsed() >= value) {
-            let _ = discover_tracks(&store, editor_pid, &home, &vim_roots, &mut tracks);
-            last_discovery = Instant::now();
+        if let Some(profile) = discovery_profile {
+            if discovery_interval.is_some_and(|value| last_discovery.elapsed() >= value) {
+                let _ = discover_tracks(
+                    &store,
+                    editor_pid,
+                    profile,
+                    &home,
+                    &discovery_roots,
+                    &mut tracks,
+                );
+                last_discovery = Instant::now();
+            }
         }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
@@ -343,8 +362,9 @@ fn excluded(store: &Store, path: &Path, leaf: &str) -> bool {
 fn discover_tracks(
     store: &Store,
     editor_pid: u32,
+    profile: DiscoveryProfile,
     home: &Path,
-    vim_roots: &[PathBuf],
+    runtime_roots: &[PathBuf],
     tracks: &mut Vec<Track>,
 ) -> io::Result<()> {
     let mut tracked: Vec<_> = tracks
@@ -362,8 +382,15 @@ fn discover_tracks(
         let Ok(metadata) = fs::metadata(&target) else {
             continue;
         };
-        let Ok(path) = discovery_candidate(store, home, vim_roots, &tracked, &target, &metadata)
-        else {
+        let Ok(path) = profiled_discovery_candidate(
+            store,
+            profile,
+            home,
+            runtime_roots,
+            &tracked,
+            &target,
+            &metadata,
+        ) else {
             continue;
         };
         let Ok(baseline) = fs::read(&path) else {
@@ -377,6 +404,7 @@ fn discover_tracks(
             continue;
         };
         tracked.push(path.clone());
+        let marker_path = path.clone();
         tracks.push(Track {
             path,
             leaf,
@@ -384,6 +412,22 @@ fn discover_tracks(
             baseline,
             seen_any: true,
         });
+        let expected = env::var_os("BEDIT_DISCOVERY_EXPECT").map(PathBuf::from);
+        if expected
+            .as_ref()
+            .is_none_or(|expected| expected == &marker_path)
+        {
+            if let Some(marker) = env::var_os("BEDIT_DISCOVERY_MARKER") {
+                use std::io::Write;
+                if let Ok(mut file) = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(marker)
+                {
+                    let _ = writeln!(file, "{}", marker_path.display());
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -396,6 +440,7 @@ fn discoverable_fd_name(name: &str) -> bool {
 fn discover_tracks(
     _store: &Store,
     _editor_pid: u32,
+    _profile: DiscoveryProfile,
     _home: &Path,
     _vim_roots: &[PathBuf],
     _tracks: &mut Vec<Track>,
@@ -403,10 +448,31 @@ fn discover_tracks(
     Ok(())
 }
 
+#[cfg(test)]
 fn discovery_candidate(
     store: &Store,
     home: &Path,
     vim_roots: &[PathBuf],
+    tracked: &[PathBuf],
+    fd_target: &Path,
+    metadata: &fs::Metadata,
+) -> Result<PathBuf, DiscoveryRejection> {
+    profiled_discovery_candidate(
+        store,
+        DiscoveryProfile::Vim,
+        home,
+        vim_roots,
+        tracked,
+        fd_target,
+        metadata,
+    )
+}
+
+fn profiled_discovery_candidate(
+    store: &Store,
+    profile: DiscoveryProfile,
+    home: &Path,
+    runtime_roots: &[PathBuf],
     tracked: &[PathBuf],
     fd_target: &Path,
     metadata: &fs::Metadata,
@@ -450,16 +516,59 @@ fn discovery_candidate(
         .file_name()
         .and_then(|value| value.to_str())
         .ok_or(DiscoveryRejection::InvalidPath)?;
-    if vim_asset(&path, leaf, home, vim_roots) {
+    if editor_asset(profile, &path, leaf, home, runtime_roots) {
         return Err(DiscoveryRejection::VimAsset);
     }
-    if vim_temporary(leaf) {
+    if editor_temporary(profile, leaf) {
         return Err(DiscoveryRejection::VimTemporary);
     }
     if excluded(store, &path, leaf) {
         return Err(DiscoveryRejection::Excluded);
     }
     Ok(path)
+}
+
+fn discovery_profile(wrapper: &str) -> Option<DiscoveryProfile> {
+    match wrapper {
+        "bvi" => Some(DiscoveryProfile::Vim),
+        "bnano" => Some(DiscoveryProfile::Nano),
+        "bemacs" => Some(DiscoveryProfile::Emacs),
+        _ => None,
+    }
+}
+
+fn editor_asset(
+    profile: DiscoveryProfile,
+    path: &Path,
+    leaf: &str,
+    home: &Path,
+    runtime_roots: &[PathBuf],
+) -> bool {
+    match profile {
+        DiscoveryProfile::Vim => vim_asset(path, leaf, home, runtime_roots),
+        DiscoveryProfile::Nano => {
+            matches!(leaf, "nanorc" | ".nanorc")
+                || path.starts_with(home.join(".config/nano"))
+                || runtime_roots.iter().any(|root| path.starts_with(root))
+        }
+        DiscoveryProfile::Emacs => {
+            matches!(leaf, ".emacs" | "early-init.el" | "init.el")
+                || path.starts_with(home.join(".emacs.d"))
+                || path.starts_with(home.join(".config/emacs"))
+                || path.starts_with(home.join(".local/share/emacs"))
+                || runtime_roots.iter().any(|root| path.starts_with(root))
+        }
+    }
+}
+
+fn editor_temporary(profile: DiscoveryProfile, leaf: &str) -> bool {
+    let common = vim_temporary(leaf);
+    match profile {
+        DiscoveryProfile::Vim | DiscoveryProfile::Nano => common,
+        DiscoveryProfile::Emacs => {
+            common || leaf.starts_with(".#") || (leaf.starts_with('#') && leaf.ends_with('#'))
+        }
+    }
 }
 
 fn vim_asset(path: &Path, leaf: &str, home: &Path, vim_roots: &[PathBuf]) -> bool {
@@ -503,13 +612,27 @@ fn vim_temporary(leaf: &str) -> bool {
         || leaf.starts_with(".tmp")
 }
 
-fn vim_roots(home: &Path) -> Vec<PathBuf> {
+fn discovery_roots(profile: DiscoveryProfile, home: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Some(root) = env::var_os("VIMRUNTIME") {
-        roots.push(PathBuf::from(root));
+    match profile {
+        DiscoveryProfile::Vim => {
+            if let Some(root) = env::var_os("VIMRUNTIME") {
+                roots.push(PathBuf::from(root));
+            }
+            roots.push(home.join(".vim"));
+            roots.push(home.join(".config/vim"));
+        }
+        DiscoveryProfile::Nano => {
+            roots.push(PathBuf::from("/usr/share/nano"));
+            roots.push(PathBuf::from("/usr/local/share/nano"));
+        }
+        DiscoveryProfile::Emacs => {
+            roots.push(PathBuf::from("/usr/share/emacs"));
+            roots.push(PathBuf::from("/usr/local/share/emacs"));
+            roots.push(PathBuf::from("/usr/share/emacs/site-lisp"));
+            roots.push(PathBuf::from("/usr/local/share/emacs/site-lisp"));
+        }
     }
-    roots.push(home.join(".vim"));
-    roots.push(home.join(".config/vim"));
     roots
 }
 
@@ -770,6 +893,58 @@ mod tests {
             );
         }
 
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn linux_discovery_profiles_cover_supported_wrappers() {
+        assert_eq!(discovery_profile("bvi"), Some(DiscoveryProfile::Vim));
+        assert_eq!(discovery_profile("bnano"), Some(DiscoveryProfile::Nano));
+        assert_eq!(discovery_profile("bpico"), None);
+        assert_eq!(discovery_profile("bemacs"), Some(DiscoveryProfile::Emacs));
+        assert_eq!(discovery_profile("bed"), None);
+    }
+
+    #[test]
+    fn emacs_assets_and_temporary_files_are_rejected_without_banning_user_elisp() {
+        let base = env::temp_dir().join(format!("bedit-emacs-filter-{}", std::process::id()));
+        let home = base.join("home");
+        let work = base.join("work");
+        fs::create_dir_all(home.join(".emacs.d/elpa/package")).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(base.join("store/access")).unwrap();
+        let store = discovery_store(&base);
+        let user_elisp = work.join("program.el");
+        fs::write(&user_elisp, b"user elisp\n").unwrap();
+        assert!(profiled_discovery_candidate(
+            &store,
+            DiscoveryProfile::Emacs,
+            &home,
+            &[],
+            &[],
+            &user_elisp,
+            &fs::metadata(&user_elisp).unwrap()
+        )
+        .is_ok());
+        for path in [
+            home.join(".emacs.d/init.el"),
+            home.join(".emacs.d/elpa/package/autoloads.el"),
+            work.join(".#locked.txt"),
+            work.join("#autosave.txt#"),
+            work.join("saved.txt~"),
+        ] {
+            fs::write(&path, b"reject\n").unwrap();
+            assert!(profiled_discovery_candidate(
+                &store,
+                DiscoveryProfile::Emacs,
+                &home,
+                &[],
+                &[],
+                &path,
+                &fs::metadata(&path).unwrap()
+            )
+            .is_err());
+        }
         fs::remove_dir_all(base).unwrap();
     }
 }

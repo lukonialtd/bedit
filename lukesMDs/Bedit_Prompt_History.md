@@ -97,3 +97,13 @@ migration. It is intentionally not a verbatim conversation transcript.
     on discovery. Require test-first filter and real Vim `:e b.txt` coverage,
     final flush and Perl/Rust interoperability, all prior gates, and a separate
     commit; defer other editors, macOS/lsof, TUI work, format changes, and push.
+
+17. Request a repeat of the first three items from the Stage 8B final report.
+
+18. Approve Stage 8C Linux-only dynamic tracking for bed, Nano, Pico, and Emacs
+    by reusing the Stage 8B observer/filter/watcher. Require per-editor real
+    process and FD inspection, test-first adapters and filters, real boundaries
+    for every installed applicable editor, explicit not-applicable findings for
+    unsupported same-session workflows, interoperability, prior gates, and a
+    separate commit. Defer macOS/lsof, TUI work, format changes, Perl removal,
+    and push.
