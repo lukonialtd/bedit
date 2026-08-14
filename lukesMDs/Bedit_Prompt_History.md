@@ -186,3 +186,14 @@ migration. It is intentionally not a verbatim conversation transcript.
     exit-status, terminal-order, non-TTY, and bounded real Vim behavior; preserve
     discovery, repository format, TUI, sudo policy, editor mappings, and macOS
     scope, run all Rust/editor gates, commit the focused fix, and do not push.
+
+29. Approve TUI v1.1 history, search, and navigation polish. Require rendered
+    historical search grouped by file/revision with metadata filters, precise
+    adaptive timestamps, prominent tags, actor/editor visibility, richer global
+    activity, diff paging and hunk navigation, metadata-rich inspection, clearer
+    safe restore/goto confirmation, recent tree indicators, persistent viewports,
+    responsive SSH/iPhone layouts, state-first tests, and a bounded PTY workflow.
+    Reuse Rust core services directly, preserve silent in-editor save reporting
+    and sudo policy, make no repository-format/macOS/editor/Perl/network changes,
+    defer rather than guess session grouping if no truthful identity is stored,
+    run all gates, commit the milestone, and do not push.
