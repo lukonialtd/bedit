@@ -39,7 +39,7 @@ w
 q
 EOF
 
-assert_contains "$TEST_ROOT/edit.out" "bedit: accessed and edited a.txt, revision 1"
+assert_contains "$TEST_ROOT/edit.out" "a.txt: 1 revision captured"
 assert_count "$STORE/access" '*::_::a.txt::_::1::_::a' 1
 assert_count "$STORE/backups" '*::_::a.txt::_::1::_::b' 1
 assert_count "$STORE/edits" '*::_::a.txt::_::1::_::d' 1
@@ -67,7 +67,7 @@ w
 q
 EOF
 
-assert_contains "$TEST_ROOT/failure.out" "bedit: warning: diff failed for failure.txt; saved backup-only revision 1"
+assert_contains "$TEST_ROOT/failure.out" "bedit: warning: diff failed for failure.txt; preserved backup-only revision 1"
 assert_count "$STORE/backups" '*::_::failure.txt::_::1::_::b' 1
 assert_count "$STORE/edits" '*::_::failure.txt::_::1::_::d' 0
 failure_backup=$(find "$STORE/backups" -maxdepth 1 -type f -name '*::_::failure.txt::_::1::_::b')

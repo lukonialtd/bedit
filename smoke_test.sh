@@ -79,7 +79,7 @@ w
 q
 EOF_SMOKE_ED1
 assert_file_equals "$TEST_ROOT/one/a.txt" "two"
-assert_contains "$TMP_DIR/edit1.out" "bedit: accessed and edited a.txt, revision 1"
+assert_contains "$TMP_DIR/edit1.out" "a.txt: 1 revision captured"
 
 run_and_capture '[smoke] edit one/a.txt to three' "$TMP_DIR/edit2.out" \
   "$SELF_DIR/bin/bed" "$TEST_ROOT/one/a.txt" <<'EOF_SMOKE_ED2'
@@ -90,7 +90,7 @@ w
 q
 EOF_SMOKE_ED2
 assert_file_equals "$TEST_ROOT/one/a.txt" "three"
-assert_contains "$TMP_DIR/edit2.out" "bedit: accessed and edited a.txt, revision 2"
+assert_contains "$TMP_DIR/edit2.out" "a.txt: 1 revision captured"
 
 run_and_capture '[smoke] excluded log edit' "$TMP_DIR/edit3.out" \
   "$SELF_DIR/bin/bed" "$TEST_ROOT/one/app.log" <<'EOF_SMOKE_ED3'

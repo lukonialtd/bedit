@@ -87,7 +87,7 @@ for wrapper in bed bvi bnvim bnano bpico bemacs; do
   printf '%s\n' -x value -- a.txt > "$B/expected.argv"; cmp "$B/expected.argv" "$B/basic.argv"
   grep -Fx 'editor stdout' "$B/basic.out" >/dev/null
   grep -Fx 'editor stderr' "$B/basic.err" >/dev/null
-  grep -F 'accessed but didn' "$B/basic.out" >/dev/null
+  ! grep -F 'revision captured' "$B/basic.out" >/dev/null
   ! grep "$(printf '\033')" "$B/basic.out" >/dev/null
 done
 setup rust-signal-editor; B="$TMP/rust-signal-editor"
@@ -102,7 +102,7 @@ grep -Fx 'stdin payload' "$B/stdio.out" >/dev/null; grep -Fx 'editor stderr' "$B
 # Final flush, stable repeated saves, and partial-write stability.
 setup rust-write; B="$TMP/rust-write"
 run_wrapper "$R/bed-rust" "$B" write env FAKE_MODE=write FAKE_TARGET="$B/work/a.txt"
-grep -F 'accessed and edited a.txt, revision 1' "$B/write.out" >/dev/null
+grep -F 'a.txt: 1 revision captured' "$B/write.out" >/dev/null
 setup rust-multi; B="$TMP/rust-multi"
 run_wrapper "$R/bvi-rust" "$B" multi env FAKE_MODE=multi FAKE_TARGET="$B/work/a.txt"
 test "$(find "$B/store/access" -type f -name '*::_::a.txt::_::*' | wc -l)" -ge 2
@@ -113,8 +113,7 @@ grep -Fx 'partial stable' "$B/work/a.txt" >/dev/null
 # New/multiple/absolute targets, exclusions and directories.
 setup rust-targets; B="$TMP/rust-targets"
 (cd "$B/work" && FAKE_ARGV="$B/targets.argv" BEDIT_HOME="$B/store" HOME="$B" BEDIT_EDITOR="$TMP/bin/fake-editor" "$R/bpico-rust" "$B/work/new.txt" "$B/work/a.txt" "$B/work/b.txt" app.log subdir) >"$B/targets.out" 2>"$B/targets.err"
-[ -f "$B/work/new.txt" ]; grep -F 'new.txt, revision 1' "$B/targets.out" >/dev/null
-grep -F 'a.txt, revision 1' "$B/targets.out" >/dev/null; grep -F 'b.txt, revision 1' "$B/targets.out" >/dev/null
+[ -f "$B/work/new.txt" ]; ! grep -F 'revision captured' "$B/targets.out" >/dev/null
 ! find "$B/store" -type f -print | grep -F 'app.log' >/dev/null
 printf 'internal\n' > "$B/store/internal.txt"
 (cd "$B/work" && FAKE_ARGV="$B/internal.argv" BEDIT_HOME="$B/store" HOME="$B" BEDIT_EDITOR="$TMP/bin/fake-editor" "$R/bpico-rust" "$B/store/internal.txt") >"$B/internal.out" 2>"$B/internal.err"
@@ -123,7 +122,7 @@ printf 'internal\n' > "$B/store/internal.txt"
 # Symlink targets retain their explicit path identity and protect the linked file.
 ln -s a.txt "$B/work/link.txt"
 (cd "$B/work" && FAKE_ARGV="$B/link.argv" BEDIT_HOME="$B/store" HOME="$B" BEDIT_EDITOR="$TMP/bin/fake-editor" FAKE_MODE=write FAKE_TARGET="$B/work/link.txt" "$R/bpico-rust" link.txt) >"$B/link.out" 2>"$B/link.err"
-grep -F 'accessed and edited link.txt' "$B/link.out" >/dev/null
+grep -F 'link.txt: 1 revision captured' "$B/link.out" >/dev/null
 grep -Fx 'saved once' "$B/work/a.txt" >/dev/null
 
 # Approved diff failure fallback.
@@ -143,16 +142,16 @@ kill -TERM "$wrapper_pid"
 set +e; wait "$wrapper_pid"; signal_rc=$?; set -e
 expect "$signal_rc" 143 signal-status
 grep -Fx 'terminated' "$B/work/a.txt" >/dev/null
-grep -F 'accessed and edited a.txt, revision 1' "$B/sig.out" >/dev/null
+grep -F 'a.txt: 1 revision captured' "$B/sig.out" >/dev/null
 if kill -0 "$editor_pid" 2>/dev/null; then echo '[stage6][FAIL] editor survived wrapper termination' >&2; exit 1; fi
 
 # TTY splash has injected zero delay and exit banner precedes final summary.
 setup rust-tty; B="$TMP/rust-tty"
-script -qec "cd '$B/work' && BEDIT_SPLASH_MS=0 BEDIT_HOME='$B/store' HOME='$B' BEDIT_EDITOR='$TMP/bin/fake-editor' FAKE_ARGV='$B/tty.argv' '$R/bed-rust' a.txt" /dev/null > "$B/tty.out"
+script -qec "cd '$B/work' && BEDIT_SPLASH_MS=0 BEDIT_HOME='$B/store' HOME='$B' BEDIT_EDITOR='$TMP/bin/fake-editor' FAKE_ARGV='$B/tty.argv' FAKE_MODE=write FAKE_TARGET='$B/work/a.txt' '$R/bed-rust' a.txt" /dev/null > "$B/tty.out"
 grep -i 'edits backed up by Bedit' "$B/tty.out" >/dev/null
 test "$(grep -ic 'edits backed up by Bedit' "$B/tty.out")" -ge 2
 banner=$(grep -in 'edits backed up by Bedit' "$B/tty.out" | tail -1 | cut -d: -f1)
-summary=$(grep -in 'accessed but didn' "$B/tty.out" | tail -1 | cut -d: -f1)
+summary=$(grep -in 'a.txt: 1 revision captured' "$B/tty.out" | tail -1 | cut -d: -f1)
 test "$banner" -lt "$summary"
 
 # Restore terminal modes even if the editor leaves them altered.
@@ -191,7 +190,7 @@ grep -F '"a.txt"' "$B/emacs.out" >/dev/null
 grep -Fx 'emacs stdout' "$B/emacs.out" >/dev/null
 grep -Fx 'emacs stderr' "$B/emacs.err" >/dev/null
 grep -Fx 'real emacs' "$B/work/a.txt" >/dev/null
-grep -F 'accessed and edited a.txt, revision 1' "$B/emacs.out" >/dev/null
+grep -F 'a.txt: 1 revision captured' "$B/emacs.out" >/dev/null
 ! grep -i 'edits backed up by Bedit' "$B/emacs.out" >/dev/null
 ! grep "$(printf '\033')" "$B/emacs.out" >/dev/null
 expect "$(find "$B/store/access" -type f | wc -l)" 1 real-emacs-tracked-files

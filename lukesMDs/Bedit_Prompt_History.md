@@ -177,3 +177,12 @@ migration. It is intentionally not a verbatim conversation transcript.
     use, bounded PTY coverage, all existing gates, and a distinct commit. Defer
     mouse/plugins/themes, GUI/server work, editors, repository-format changes,
     and macOS discovery verification.
+
+28. Fix real-editor terminal corruption by separating silent revision publication
+    from wrapper presentation. Require every save to remain recoverable without
+    routine watcher output while the editor owns the TTY, then restore the
+    terminal and show one compact per-file session count plus only each file's
+    final captured diff. Cover no-save, repeated-save, multi-file, backup-only,
+    exit-status, terminal-order, non-TTY, and bounded real Vim behavior; preserve
+    discovery, repository format, TUI, sudo policy, editor mappings, and macOS
+    scope, run all Rust/editor gates, commit the focused fix, and do not push.

@@ -60,7 +60,7 @@ set -e
 printf '%s\n' --clean a.txt > "$TMP/nvim/expected"; cmp "$TMP/nvim/expected" "$TMP/nvim/argv" || fail 'bnvim argv'
 grep -Fx 'nvim stdout' "$TMP/nvim/out" >/dev/null || fail 'bnvim stdout'
 grep -Fx 'nvim stderr' "$TMP/nvim/err" >/dev/null || fail 'bnvim stderr'
-grep -F 'accessed and edited a.txt, revision 1' "$TMP/nvim/out" >/dev/null || fail 'bnvim final flush'
+grep -F 'a.txt: 1 revision captured' "$TMP/nvim/out" >/dev/null || fail 'bnvim final flush'
 ! grep "$(printf '\033')" "$TMP/nvim/out" >/dev/null || fail 'bnvim non-TTY ANSI'
 
 # BusyBox vi is selected only through an isolated PATH; the system vi is never
@@ -125,7 +125,7 @@ EOF
     timeout --foreground --signal=TERM --kill-after=2 20 "$ROOT/target/debug/bnvim-rust" \
     --headless -u NONE -i NONE -n a.txt -S "$TMP/real-nvim/session.vim") >"$TMP/real-nvim/out" 2>"$TMP/real-nvim/err"
   [ "$(find "$TMP/real-nvim/store/access" -type f -name '*::_::b.txt::_::*::_::a' | wc -l)" -eq 1 ] || fail 'real Neovim revision count'
-  [ "$(find "$TMP/real-nvim/store/access" -type f | wc -l)" -eq 2 ] || fail 'real Neovim unrelated tracking'
+  [ "$(find "$TMP/real-nvim/store/access" -type f | wc -l)" -eq 1 ] || fail 'real Neovim unrelated tracking'
   backup=$(find "$TMP/real-nvim/store/backups" -type f -name '*::_::b.txt::_::1::_::b')
   cmp "$TMP/real-nvim/original" "$backup" || fail 'real Neovim baseline'
   HOME="$TMP/real-nvim/home" BEDIT_HOME="$TMP/real-nvim/store" "$ROOT/target/debug/bedit-rust" -gbd "$TMP/real-nvim/work/b.txt" 1 | grep -Fx 'dynamic neovim save' >/dev/null || fail 'real Neovim render'

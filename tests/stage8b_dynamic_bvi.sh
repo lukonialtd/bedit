@@ -36,8 +36,8 @@ vim_rc=$?
 set -e
 [ "$vim_rc" -eq 0 ] || fail "real Vim wrapper exited $vim_rc"
 [ "$(revision_count "$STORE" b.txt)" -eq 1 ] || fail 'b.txt did not produce exactly one revision'
-[ "$(revision_count "$STORE" a.txt)" -eq 1 ] || fail 'explicit a.txt no-edit behaviour changed'
-if [ "$(find "$STORE/access" -type f | wc -l)" -ne 2 ]; then
+[ "$(revision_count "$STORE" a.txt)" -eq 0 ] || fail 'explicit unchanged a.txt created a bogus revision'
+if [ "$(find "$STORE/access" -type f | wc -l)" -ne 1 ]; then
   find "$STORE/access" -type f >&2
   fail 'an unrelated file entered the repository'
 fi

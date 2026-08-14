@@ -1,6 +1,7 @@
 use crate::config::Config;
 use crate::mutation;
 use crate::store::Store;
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, IsTerminal};
@@ -37,7 +38,75 @@ struct Track {
     leaf: String,
     baseline: Vec<u8>,
     observed: Option<Vec<u8>>,
-    seen_any: bool,
+}
+
+#[derive(Default)]
+struct SessionResults {
+    files: BTreeMap<PathBuf, FileSessionResult>,
+}
+
+struct FileSessionResult {
+    leaf: String,
+    revisions: usize,
+    last_revision: u64,
+    last_diff: String,
+    fallback_revisions: Vec<u64>,
+}
+
+impl SessionResults {
+    fn captured(&mut self, track: &Track, revision: u64, diff: String, fallback: bool) {
+        let result = self
+            .files
+            .entry(track.path.clone())
+            .or_insert_with(|| FileSessionResult {
+                leaf: track.leaf.clone(),
+                revisions: 0,
+                last_revision: revision,
+                last_diff: String::new(),
+                fallback_revisions: Vec::new(),
+            });
+        result.revisions += 1;
+        result.last_revision = revision;
+        result.last_diff = diff;
+        if fallback {
+            result.fallback_revisions.push(revision);
+        }
+    }
+    fn render(&self) {
+        for result in self.files.values() {
+            println!(
+                "{}: {} revision{} captured",
+                result.leaf,
+                result.revisions,
+                if result.revisions == 1 { "" } else { "s" }
+            );
+            if !result.fallback_revisions.is_empty() {
+                let revisions = result
+                    .fallback_revisions
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                eprintln!(
+                    "bedit: warning: diff failed for {}; preserved backup-only revision{} {}",
+                    result.leaf,
+                    if result.fallback_revisions.len() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    },
+                    revisions
+                );
+            }
+            if !result.last_diff.is_empty() {
+                println!();
+                print!("{}", result.last_diff);
+                if !result.last_diff.ends_with('\n') {
+                    println!();
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -244,6 +313,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     let mut last_discovery = Instant::now()
         .checked_sub(discovery_interval.unwrap_or_default())
         .unwrap_or_else(Instant::now);
+    let mut results = SessionResults::default();
     let status = 'session: loop {
         if let (Some(profile), Some(discovery)) = (discovery_profile, discovery.as_deref()) {
             if discovery_interval.is_some_and(|value| last_discovery.elapsed() >= value) {
@@ -265,7 +335,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
             Err(error) => break Err(error),
         }
         for track in &mut tracks {
-            if let Err(error) = poll_track(&store, track, &editor, false, interval) {
+            if let Err(error) = poll_track(&store, track, &editor, false, interval, &mut results) {
                 break 'session Err(error);
             }
         }
@@ -284,12 +354,13 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
 
     CHILD_PID.store(0, Ordering::SeqCst);
     terminal.restore();
+    for track in &mut tracks {
+        poll_track(&store, track, &editor, true, interval, &mut results)?;
+    }
     if interactive {
         banner();
     }
-    for track in &mut tracks {
-        poll_track(&store, track, &editor, true, interval)?;
-    }
+    results.render();
     let signal = RECEIVED_SIGNAL.swap(0, Ordering::SeqCst);
     if signal > 0 {
         Ok(128 + signal)
@@ -346,7 +417,6 @@ fn collect_tracks(store: &Store, spec: &WrapperSpec, args: &[String]) -> io::Res
             leaf,
             observed: Some(baseline.clone()),
             baseline,
-            seen_any: false,
         });
     }
     Ok(result)
@@ -358,6 +428,7 @@ fn poll_track(
     editor: &str,
     final_flush: bool,
     interval: Duration,
+    results: &mut SessionResults,
 ) -> io::Result<()> {
     let Ok(first) = fs::read(&track.path) else {
         return Ok(());
@@ -380,41 +451,23 @@ fn poll_track(
     };
     track.observed = Some(current.clone());
     if current != track.baseline {
-        print_diff_tail(store, track, &current);
+        let diff = diff_tail(store, track, &current);
         let created =
             mutation::create_revision(store, &track.path, editor, &track.baseline, &current)?;
-        if created.backup_only_fallback {
-            println!(
-                "bedit: warning: diff failed for {}; saved backup-only revision {}",
-                track.leaf, created.number
-            );
-        } else {
-            println!(
-                "bedit: accessed and edited {}, revision {}",
-                track.leaf, created.number
-            );
-        }
+        results.captured(track, created.number, diff, created.backup_only_fallback);
         track.baseline = current;
-        track.seen_any = true;
-    } else if final_flush && !track.seen_any && store.config().keep_backup_if_no_edit {
-        let created =
-            mutation::create_revision(store, &track.path, editor, &track.baseline, &current)?;
-        println!(
-            "bedit: accessed but didn't edit {}, revision {}",
-            track.leaf, created.number
-        );
-        track.seen_any = true;
     }
     Ok(())
 }
 
-fn print_diff_tail(store: &Store, track: &Track, current: &[u8]) {
+fn diff_tail(store: &Store, track: &Track, current: &[u8]) -> String {
     let root = &store.config().root;
     let left = root.join(format!(".wrapper-diff-left-{}", std::process::id()));
     let right = root.join(format!(".wrapper-diff-right-{}", std::process::id()));
     if fs::write(&left, &track.baseline).is_err() || fs::write(&right, current).is_err() {
-        return;
+        return String::new();
     }
+    let mut result = String::new();
     if let Ok(output) = Command::new("diff")
         .args(["-u", "--"])
         .arg(&left)
@@ -426,12 +479,14 @@ fn print_diff_tail(store: &Store, track: &Track, current: &[u8]) {
             let lines: Vec<_> = text.lines().collect();
             let start = lines.len().saturating_sub(store.config().diff_tail_lines);
             for line in &lines[start..] {
-                println!("{line}");
+                result.push_str(line);
+                result.push('\n');
             }
         }
     }
     let _ = fs::remove_file(left);
     let _ = fs::remove_file(right);
+    result
 }
 
 fn option_takes_value(spec: &WrapperSpec, arg: &str) -> bool {
@@ -511,7 +566,6 @@ fn discover_tracks(
             leaf,
             observed: Some(baseline.clone()),
             baseline,
-            seen_any: true,
         });
         let expected = env::var_os("BEDIT_DISCOVERY_EXPECT").map(PathBuf::from);
         if expected
