@@ -8,7 +8,7 @@ fail() { echo "[stage8f][FAIL] $*" >&2; exit 1; }
 
 run_install() {
   DESTDIR="$TMP/root" BEDIT_RUST_BIN_DIR="$ROOT/target/debug" \
-    "$ROOT/install_bedit.sh" --prefix /usr/local "$@" </dev/null >/dev/null
+    "$ROOT/install_bedit.sh" --non-interactive --scope system --prefix /usr/local "$@" </dev/null >/dev/null
 }
 
 if run_install --sudo-history invalid 2>"$TMP/invalid.err"; then
@@ -34,7 +34,7 @@ run_install --sudo-history user
 cmp -s "$TMP/before-repeat" "$CONFIG" || fail 'repeated install is not idempotent'
 
 if command -v script >/dev/null 2>&1; then
-  printf '2\n' | timeout 5 script -qec \
+  printf '2\n1\n2\n' | timeout 5 script -qec \
     "DESTDIR='$TMP/interactive' BEDIT_RUST_BIN_DIR='$ROOT/target/debug' '$ROOT/install_bedit.sh' --prefix /usr/local" \
     /dev/null >/dev/null
   grep -Fx 'sudo_history = "user"' "$TMP/interactive/etc/bedit/config.toml" >/dev/null || fail 'interactive selection not persisted'
@@ -44,15 +44,15 @@ mkdir -p "$TMP/locked"
 printf 'site_name = "safe"\nsudo_history = "root"\n' >"$TMP/locked/config.toml"
 cp "$TMP/locked/config.toml" "$TMP/locked-before"
 chmod 555 "$TMP/locked"
-if DESTDIR="$TMP/root" BEDIT_CONFIG_DIR="$TMP/locked" \
-  "$ROOT/install_bedit.sh" --prefix /usr/local --no-copy --sudo-history user >/dev/null 2>"$TMP/locked.err"; then
+if DESTDIR="$TMP/root" BEDIT_CONFIG_DIR="$TMP/locked" BEDIT_RUST_BIN_DIR="$ROOT/target/debug" \
+  "$ROOT/install_bedit.sh" --non-interactive --scope system --prefix /usr/local --sudo-history user >/dev/null 2>"$TMP/locked.err"; then
   fail 'installer unexpectedly replaced an unwritable config'
 fi
 cmp -s "$TMP/locked-before" "$TMP/locked/config.toml" || fail 'failed install truncated config'
 chmod 755 "$TMP/locked"
 
 DESTDIR="$TMP/spaced" BEDIT_RUST_BIN_DIR="$ROOT/target/debug" \
-  "$ROOT/install_bedit.sh" --prefix '/opt/Bedit Tools' --sudo-history root </dev/null >/dev/null
+  "$ROOT/install_bedit.sh" --non-interactive --scope system --prefix '/opt/Bedit Tools' --sudo-history root </dev/null >/dev/null
 [ -L "$TMP/spaced/opt/Bedit Tools/bin/bedit" ] || fail 'prefix containing spaces failed'
 
 for name in bedit bed bvi bnvim bnano bpico bemacs; do

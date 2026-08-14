@@ -1,47 +1,97 @@
 Bedit — Rust revision-backed editing
 
-Bedit is implemented in Rust. The active command set is:
+Bedit is implemented in Rust. Bare interactive `bedit` opens the terminal UI;
+the existing history, search, diff, tag, goto, restore, and listing CLI options
+remain available for scripts.
 
-  bedit  repository CLI
-  bed    ed wrapper
-  bvi    vi wrapper
-  bnvim  Neovim wrapper
-  bnano  Nano wrapper
-  bpico  Pico wrapper
-  bemacs Emacs wrapper
+NORMAL INSTALL (NO RUST OR CARGO)
 
-Run bare `bedit` in a terminal for the interactive repository/history/diff UI.
-Existing options such as `bedit -h`, `-s`, `-d`, `-tag`, and `-goto` remain
-available unchanged for scripts and direct use. Press `?` in the UI for keys.
+Download the archive for your platform from GitHub Releases, verify it against
+SHA256SUMS, unpack it, and run the included installer:
 
-Install system-wide with:
+  tar -xzf bedit-linux-x86_64.tar.gz
+  cd bedit-linux-x86_64
+  ./install_bedit.sh
 
-  sudo ./install_bedit.sh --prefix /usr/local
+The interactive installer asks whether to install for this user or all users,
+whether to use named or transparent editor commands, and how sudo edits should
+select history. Non-interactive defaults are user scope, named mode, and root
+sudo-history policy.
 
-The installer asks where sudo-initiated edits should store history. Enter (or
-option 1) selects root's repository, providing one central audit history for
-privileged files. For unattended installs use either:
+BUILD IT YOURSELF
 
-  sudo ./install_bedit.sh --prefix /usr/local --sudo-history root
-  sudo ./install_bedit.sh --prefix /usr/local --sudo-history user
+  git clone <Bedit repository URL>
+  cd bedit
+  cargo build --release
+  ./install_bedit.sh --from-build target/release
 
-The root-controlled machine policy is `/etc/bedit/config.toml`:
+This is the same installer used by prebuilt releases. See BUILDING.md.
+
+INSTALL LAYOUTS
+
+User scope defaults to:
+
+  ~/.local/bin
+  ~/.local/libexec/bedit
+
+System scope defaults to:
+
+  /usr/local/bin
+  /usr/local/libexec/bedit
+
+System installation normally uses sudo. Bedit never installs into or overwrites
+`/usr/bin`. If `~/.local/bin` is absent from PATH, the installer prints the exact
+line to add and modifies `.bashrc` or `.zshrc` only after explicit approval.
+
+EDITOR MODES
+
+Named mode (the default) installs:
+
+  bedit  bed  bvi  bnvim  bnano  bpico  bemacs
+
+They protect ed, vi, Neovim, Nano, Pico, and Emacs respectively. Transparent
+mode also installs `ed`, `vi`, `nvim`, `nano`, `pico`, and `emacs` shims in the
+selected command directory when the real editor is found. Each shim records the
+resolved underlying editor path, so it cannot recurse through itself. Removing
+the shim immediately reveals the next real editor on PATH. Missing editors are
+reported but do not fail named installation.
+
+Useful unattended examples:
+
+  ./install_bedit.sh --non-interactive --scope user --mode named
+  sudo ./install_bedit.sh --non-interactive --scope system --mode transparent
+  sudo ./install_bedit.sh --non-interactive --scope system --sudo-history user
+
+SUDO HISTORY
+
+The machine policy is `/etc/bedit/config.toml` and defaults to:
 
   sudo_history = "root"
 
-An administrator can later change the value to `"user"`. There is no per-user
-override. Under either policy, revision metadata identifies the validated
-original `SUDO_USER`; direct root edits are attributed to root. Repository
-selection uses system account homes, not sudo's inherited or rewritten `HOME`.
+Root policy provides one central privileged-file audit while revision actor
+metadata retains the validated invoking human. `sudo_history = "user"` instead
+routes sudo edits to that account's repository. A user-only installation does
+not request privilege merely to change `/etc`; an administrator can set the
+machine policy later. There is no per-user override.
 
-The installer builds and installs only Rust binaries and is safe to repeat. It
-does not expose an implementation selector or fallback implementation.
+UPGRADE AND UNINSTALL
 
-Linux dynamic same-session discovery uses the shared wrapper observer for Vim,
-Neovim, Nano, and Emacs. Ed and this host's Pico compatibility mode do not expose
-a stable second named-file descriptor. BusyBox vi is compatibility-tested through
-the normal bvi command, not through a separate wrapper.
+Run the same installer again to upgrade. It validates all seven binaries before
+atomically switching the shared payload, backs up unrelated command files before
+replacement, and cleans obsolete transparent shims when modes change.
 
-The provisional macOS lsof adapter exists, but real macOS editor boundaries and
-final Stage 8D acceptance remain deferred until a Mac is available. The future
-bare-bedit TUI is not implemented.
+  ./install_bedit.sh --scope user --uninstall --non-interactive
+  sudo ./install_bedit.sh --scope system --uninstall --non-interactive
+
+Uninstall removes only Bedit-owned commands, shims, manual pages, and support
+payload. It restores replaced command files and preserves all Bedit history and
+the machine config. `--purge-config` removes the config only when explicitly
+combined with uninstall; history is still preserved.
+
+PLATFORM STATUS
+
+Linux editor boundaries cover Vim/vi, BusyBox vi, Neovim, Nano, Emacs, and ed or
+Pico where their same-session capabilities apply. The macOS discovery adapter
+and release targets exist, but real macOS editor-boundary acceptance remains
+provisional until tested on actual Macs. Prebuilt artifact creation does not
+change that verification status.

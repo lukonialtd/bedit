@@ -18,7 +18,7 @@ done
 BEDIT_CONFIG_DIR="$TMP/etc/bedit" BEDIT_RUST_BIN_DIR="$TMP/fake-rust" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix"
 BEDIT_CONFIG_DIR="$TMP/etc/bedit" BEDIT_RUST_BIN_DIR="$TMP/fake-rust" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix"
 for name in bedit bed bvi bnvim bnano bpico bemacs; do
-  expect_link "$TMP/prefix/bin/$name" "../libexec/bedit/$name-rust"
+  expect_link "$TMP/prefix/bin/$name" "../libexec/bedit/current/$name-rust"
   [ "$("$TMP/prefix/bin/$name" marker)" = "rust:$name:marker" ] || fail "installed $name routing"
 done
 

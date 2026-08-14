@@ -197,3 +197,15 @@ migration. It is intentionally not a verbatim conversation transcript.
     and sudo policy, make no repository-format/macOS/editor/Perl/network changes,
     defer rather than guess session grouping if no truthful identity is stored,
     run all gates, commit the milestone, and do not push.
+
+30. Approve production installation and release packaging through one installer
+    shared by prebuilt archives and `cargo build --release` source builds. Require
+    interactive/unattended user or system scope, named or safely transparent
+    editor integration, existing sudo-history policy, explicit and backed-up PATH
+    changes, full-payload atomic upgrades, editor detection without recursion,
+    idempotent history-preserving uninstall, deterministic four-platform GitHub
+    Release archives plus checksums, stable version output, build/release/current
+    product documentation, and isolated installer/package/temp-prefix boundaries.
+    Never touch `/usr/bin` or real test-host install/config/home paths, do not
+    claim macOS verification, publish, push, change repository format, add editor
+    or TUI features, or reintroduce Perl.

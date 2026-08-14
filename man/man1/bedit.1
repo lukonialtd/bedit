@@ -1,4 +1,4 @@
-.TH BEDIT 1 "2026-04-13" "bedit v10.1.2" "User Commands"
+.TH BEDIT 1 "2026-08-14" "bedit 0.1.0" "User Commands"
 .SH NAME
 bedit \- review tracked file history, revisions, search results, and restore points
 .SH SYNOPSIS
@@ -22,12 +22,18 @@ bedit \- review tracked file history, revisions, search results, and restore poi
 .br
 .B bedit
 .BI -h " [FILE]"
+.br
+.B bedit
+.B --version
 .SH DESCRIPTION
 .B bedit
-reads the tracked revision store written by the wrapper editors.
-It does not launch an editor itself.
+opens the interactive terminal history UI when run bare on a terminal, and reads
+or mutates the tracked revision store when invoked with explicit CLI options.
 .PP
 Command ownership:
+.TP
+.B --version, -V
+Print the installed Bedit version without opening the repository or TUI.
 .TP
 .B -r, -restore FILE [REV]
 Restore FILE to REV. If REV is omitted, restores the latest stored revision.
