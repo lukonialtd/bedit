@@ -836,14 +836,12 @@ fn unified_diff(
     right_label: String,
 ) -> io::Result<String> {
     use std::process::Command;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_DIFF: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "bedit-tui-diff-{}-{}",
         std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
+        NEXT_DIFF.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir(&dir)?;
     let a = dir.join("a");
