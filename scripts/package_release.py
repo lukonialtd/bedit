@@ -5,19 +5,17 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import hashlib
 import os
 from pathlib import Path
 import shutil
+import sys
 import tarfile
 import tempfile
 
-TARGETS = {
-    "linux-x86_64": "bedit-linux-x86_64.tar.gz",
-    "linux-aarch64": "bedit-linux-aarch64.tar.gz",
-    "macos-arm64": "bedit-macos-arm64.tar.gz",
-    "macos-x86_64": "bedit-macos-x86_64.tar.gz",
-}
+sys.dont_write_bytecode = True
+from release_metadata import RELEASE_TARGETS, write_checksums
+
+TARGETS = {row["package_target"]: row["artifact"] for row in RELEASE_TARGETS}
 BINARIES = ("bedit", "bed", "bvi", "bnvim", "bnano", "bpico", "bemacs")
 
 
@@ -42,14 +40,6 @@ def add_tree(archive: tarfile.TarFile, source: Path, arcname: str) -> None:
     else:
         with source.open("rb") as handle:
             archive.addfile(info, handle)
-
-
-def write_checksums(output: Path) -> None:
-    archives = sorted(output.glob("bedit-*.tar.gz"), key=lambda path: path.name)
-    content = "".join(
-        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in archives
-    )
-    (output / "SHA256SUMS").write_text(content, encoding="utf-8")
 
 
 def main() -> int:
@@ -82,7 +72,10 @@ def main() -> int:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
                 with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
                     add_tree(archive, stage, top)
-    write_checksums(args.output)
+    # A single-target CI job cannot create the final four-entry checksum file.
+    # Local all-target packaging writes it once the complete set is present.
+    if all((args.output / row["artifact"]).is_file() for row in RELEASE_TARGETS):
+        write_checksums(args.output)
     print(archive_path)
     return 0
 

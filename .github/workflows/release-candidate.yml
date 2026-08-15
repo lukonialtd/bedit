@@ -1,0 +1,11 @@
+name: Release candidate dry run
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    uses: ./.github/workflows/release-build.yml

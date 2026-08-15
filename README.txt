@@ -18,6 +18,11 @@ whether to use named or transparent editor commands, and how sudo edits should
 select history. Non-interactive defaults are user scope, named mode, and root
 sudo-history policy.
 
+Prebuilt archives are produced for Linux x86_64/ARM64 and macOS Intel/Apple
+Silicon. GitHub release provenance can be checked with `gh attestation verify`.
+macOS packaging support does not by itself close the provisional real-editor
+verification status described below.
+
 BUILD IT YOURSELF
 
   git clone <Bedit repository URL>

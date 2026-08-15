@@ -1,0 +1,95 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bedit-ci-release.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+fail() { echo "[ci-release][FAIL] $*" >&2; exit 1; }
+
+METADATA="$ROOT/scripts/release_metadata.py"
+[ -x "$METADATA" ] || fail 'release metadata validator is missing'
+
+# Tag validation is exact and derived from Cargo.toml, not duplicated metadata.
+"$METADATA" check-tag --tag v0.1.0 >/dev/null
+if "$METADATA" check-tag --tag v0.1.1 >"$TMP/tag.out" 2>"$TMP/tag.err"; then
+  fail 'mismatched tag was accepted'
+fi
+grep -F 'does not match Cargo.toml version 0.1.0' "$TMP/tag.err" >/dev/null ||
+  fail 'mismatched tag diagnostic is unclear'
+if "$METADATA" check-tag --tag 0.1.0 >/dev/null 2>&1; then
+  fail 'tag without v prefix was accepted'
+fi
+
+# The target matrix and artifact names are one testable source of truth.
+"$METADATA" matrix >"$TMP/matrix.json"
+python3 - "$TMP/matrix.json" <<'PY'
+import json, sys
+rows = json.load(open(sys.argv[1], encoding='utf-8'))['include']
+expected = {
+ ('x86_64-unknown-linux-gnu', 'ubuntu-24.04', 'linux-x86_64', 'bedit-linux-x86_64.tar.gz'),
+ ('aarch64-unknown-linux-gnu', 'ubuntu-24.04-arm', 'linux-aarch64', 'bedit-linux-aarch64.tar.gz'),
+ ('x86_64-apple-darwin', 'macos-15-intel', 'macos-x86_64', 'bedit-macos-x86_64.tar.gz'),
+ ('aarch64-apple-darwin', 'macos-15', 'macos-arm64', 'bedit-macos-arm64.tar.gz'),
+}
+actual = {(r['target'], r['runner'], r['package_target'], r['artifact']) for r in rows}
+if actual != expected:
+    raise SystemExit(f'target matrix mismatch: {actual!r}')
+if not all(r.get('native') is True for r in rows):
+    raise SystemExit('release matrix must use native runners')
+PY
+
+# Completeness/checksum verification fails closed before publication.
+mkdir "$TMP/dist"
+for artifact in bedit-linux-x86_64.tar.gz bedit-linux-aarch64.tar.gz \
+  bedit-macos-x86_64.tar.gz bedit-macos-arm64.tar.gz; do
+  printf '%s\n' "$artifact" >"$TMP/dist/$artifact"
+done
+"$METADATA" checksums --dist "$TMP/dist"
+"$METADATA" verify-dist --dist "$TMP/dist"
+printf 'corrupt\n' >>"$TMP/dist/bedit-linux-x86_64.tar.gz"
+if "$METADATA" verify-dist --dist "$TMP/dist" >/dev/null 2>"$TMP/corrupt.err"; then
+  fail 'corrupt artifact checksum was accepted'
+fi
+grep -F 'checksum mismatch' "$TMP/corrupt.err" >/dev/null || fail 'checksum diagnostic is unclear'
+"$METADATA" checksums --dist "$TMP/dist"
+rm "$TMP/dist/bedit-macos-arm64.tar.gz"
+if "$METADATA" verify-dist --dist "$TMP/dist" >/dev/null 2>"$TMP/missing.err"; then
+  fail 'missing required artifact was accepted'
+fi
+grep -F 'missing required release artifact' "$TMP/missing.err" >/dev/null ||
+  fail 'missing artifact diagnostic is unclear'
+
+CI="$ROOT/.github/workflows/ci.yml"
+BUILD="$ROOT/.github/workflows/release-build.yml"
+RC="$ROOT/.github/workflows/release-candidate.yml"
+RELEASE="$ROOT/.github/workflows/release.yml"
+for file in "$CI" "$BUILD" "$RC" "$RELEASE"; do [ -f "$file" ] || fail "missing workflow $file"; done
+
+# Ordinary CI and dry-runs are read-only and cannot publish.
+grep -F 'pull_request:' "$CI" >/dev/null || fail 'PR CI trigger missing'
+grep -F 'branches: [main]' "$CI" >/dev/null || fail 'main CI trigger missing'
+grep -F 'contents: read' "$CI" >/dev/null || fail 'CI read-only permission missing'
+! grep -E 'contents: write|gh release|softprops/action-gh-release' "$CI" >/dev/null || fail 'CI can publish'
+grep -F 'workflow_dispatch:' "$RC" >/dev/null || fail 'release-candidate dispatch trigger missing'
+grep -F 'contents: read' "$RC" >/dev/null || fail 'release-candidate is not read-only'
+! grep -E 'contents: write|gh release|softprops/action-gh-release|create-release' "$RC" >/dev/null ||
+  fail 'release-candidate can publish'
+! grep -E 'contents: write|gh release|softprops/action-gh-release|create-release' "$BUILD" >/dev/null ||
+  fail 'reusable release build can publish'
+
+# Only an explicit version tag workflow receives publication permissions.
+grep -F "tags: ['v*.*.*']" "$RELEASE" >/dev/null || fail 'version-tag trigger missing'
+grep -F 'contents: write' "$RELEASE" >/dev/null || fail 'release contents permission missing'
+grep -F 'id-token: write' "$RELEASE" >/dev/null || fail 'release attestation permission missing'
+grep -F 'check-tag' "$RELEASE" >/dev/null || fail 'release does not validate tag/version'
+grep -F 'verify-dist' "$RELEASE" >/dev/null || fail 'release does not fail closed on artifacts'
+grep -F 'gh release create' "$RELEASE" >/dev/null || fail 'explicit release publication step missing'
+
+# Workflows call repository scripts instead of duplicating package/checksum layout.
+grep -F 'scripts/package_release.py' "$BUILD" >/dev/null || fail 'shared packager not reused'
+grep -F 'scripts/release_metadata.py matrix' "$BUILD" >/dev/null || fail 'shared matrix not reused'
+grep -F 'scripts/verify_release_archive.sh' "$BUILD" >/dev/null || fail 'archive installability not tested'
+grep -F 'scripts/release_metadata.py checksums' "$BUILD" >/dev/null || fail 'checksum generator not reused'
+grep -F 'scripts/release_metadata.py verify-dist' "$BUILD" >/dev/null || fail 'artifact completeness not checked'
+
+echo '[ci-release] metadata and workflow contract complete'

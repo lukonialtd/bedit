@@ -1,0 +1,59 @@
+name: Publish tagged release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  validate-tag:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require tag to match Cargo.toml
+        run: scripts/release_metadata.py check-tag --tag "$GITHUB_REF_NAME"
+
+  full-release-gates:
+    needs: validate-tag
+    uses: ./.github/workflows/release-build.yml
+
+  publish:
+    needs: full-release-gates
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bedit-release-bundle
+          path: dist
+      - name: Fail closed before publication
+        run: |
+          scripts/release_metadata.py check-tag --tag "$GITHUB_REF_NAME"
+          scripts/release_metadata.py verify-dist --dist dist
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: Create identity-backed build provenance
+        uses: actions/attest@v3
+        with:
+          subject-path: |
+            dist/bedit-linux-x86_64.tar.gz
+            dist/bedit-linux-aarch64.tar.gz
+            dist/bedit-macos-x86_64.tar.gz
+            dist/bedit-macos-arm64.tar.gz
+            dist/SHA256SUMS
+      - name: Publish explicit version tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME"
+          dist/bedit-linux-x86_64.tar.gz
+          dist/bedit-linux-aarch64.tar.gz
+          dist/bedit-macos-x86_64.tar.gz
+          dist/bedit-macos-arm64.tar.gz
+          dist/SHA256SUMS
+          --verify-tag --generate-notes --title "Bedit $GITHUB_REF_NAME"

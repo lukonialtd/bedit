@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: 1.88.0
+
+jobs:
+  rust-quality:
+    name: Fast Rust quality
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_VERSION"
+          rustc --version
+          cargo --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-quality-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt -- --check
+      - run: cargo check --locked --all-targets
+      - run: cargo test --locked --all-targets
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+  linux-release-gates:
+    name: Linux release gates and real editors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native boundary dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox ed emacs-nox nano neovim python3-pexpect shellcheck util-linux vim
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustc --version
+          cargo --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: linux-gates-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --locked --bins
+      - name: Shell quality
+        # SC1007 misreads the established `CDPATH= cd` environment assignment;
+        # SC1003 misreads the installer's intentional quote-rejection pattern.
+        run: shellcheck -s sh -e SC1003,SC1007 install_bedit.sh scripts/verify_release_archive.sh tests/ci_release_engineering.sh
+      - name: Rust parity, hardening, discovery, and TUI suites
+        run: |
+          tests/stage4_parity.sh
+          tests/stage5_parity.sh
+          tests/stage6_parity.sh
+          tests/stage7_cutover.sh
+          tests/stage8a_hardening.sh
+          tests/stage8b_dynamic_bvi.sh
+          tests/stage8c_dynamic_editors.sh
+          tests/stage8e_rust_only_editor_coverage.sh
+          tests/stage8f_sudo_history.sh
+          tests/stage9_tui.sh
+          tests/stage9_1_tui.sh
+      - name: Reporting, installer, release, conformance, and smoke
+        run: |
+          tests/editor_session_reporting.sh
+          tests/production_install_release.sh
+          tests/production_temp_prefix.sh
+          tests/ci_release_engineering.sh
+          tests/conformance.sh
+          ./smoke_test.sh
+
+  dependency-audit:
+    name: RustSec advisory audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - name: Install and run cargo-audit
+        run: |
+          cargo install cargo-audit --locked --version 0.22.2
+          cargo audit
+
+  macos-runtime:
+    name: macOS ARM64 runtime and discovery
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install real editor boundaries
+        run: |
+          brew install emacs nano vim
+          python3 -m pip install --user pexpect
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+          rustc --version
+          cargo --version
+      - run: cargo check --locked --all-targets
+      - run: cargo test --locked --all-targets
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: tests/stage8d_macos_discovery.sh
+      - name: Native package and isolated installability
+        run: |
+          cargo build --locked --release --bins --target aarch64-apple-darwin
+          scripts/package_release.py --target macos-arm64 --binary-dir target/aarch64-apple-darwin/release --output dist
+          scripts/verify_release_archive.sh dist/bedit-macos-arm64.tar.gz

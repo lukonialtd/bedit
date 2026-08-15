@@ -1,25 +1,70 @@
 # Releasing Bedit
 
-No release is published automatically by the repository today.
+Ordinary pushes and pull requests never publish releases. A release is created
+only by pushing an explicit `vX.Y.Z` tag whose version exactly matches
+`Cargo.toml`. Do not create that tag until all review steps below are complete.
 
-1. Update `version` in `Cargo.toml`, refresh `Cargo.lock`, and confirm
+1. Require the `main` branch CI workflow to be green.
+2. Update `version` in `Cargo.toml`, refresh `Cargo.lock`, and confirm
    `bedit --version` reports the intended value.
-2. Run formatting, check, all-target tests, Clippy with warnings denied, every
-   current Stage suite, conformance, smoke, installer/package tests, and real
-   editor/temp-prefix boundaries.
-3. Produce the seven release binaries for each target. Cross compilation and
-   signing/notarization are release-operator responsibilities; do not describe a
-   cross-built macOS archive as editor-boundary verified.
-4. For each binary directory, run:
+3. Run the local Rust, Stage, TUI, editor, installer, packaging, conformance, and
+   smoke gates. Validate release metadata with:
+
+```sh
+scripts/release_metadata.py check-tag --tag v0.1.0
+tests/ci_release_engineering.sh
+```
+
+4. Run **Release candidate dry run** from GitHub Actions. This read-only
+   `workflow_dispatch` builds and natively tests all four targets, then uploads a
+   `bedit-release-bundle` workflow artifact. It has no release permission or
+   publication step.
+5. Download the bundle, verify it, and install each artifact on its matching
+   platform:
+
+```sh
+scripts/release_metadata.py verify-dist --dist dist
+(cd dist && sha256sum -c SHA256SUMS)
+scripts/verify_release_archive.sh dist/bedit-linux-x86_64.tar.gz
+```
+
+6. Review the macOS jobs separately. The hosted ARM64 job runs the actual `lsof`
+   discovery backend plus bounded real Vim, Emacs, and applicable Nano editor
+   boundaries. A successful hosted run is real macOS runtime evidence and is
+   technically sufficient to close the provisional Stage 8D boundary if the
+   maintainer accepts GitHub-hosted macOS as the acceptance host. Until such a
+   run has completed and been reviewed, Stage 8D remains provisional.
+7. Create and push the reviewed version tag. The **Publish tagged release**
+   workflow revalidates the version, reruns full gates, builds all targets,
+   verifies the complete artifact set and checksums, creates GitHub/Sigstore
+   provenance attestations, and only then creates the GitHub Release.
+8. Verify `SHA256SUMS` and provenance with GitHub CLI:
+
+```sh
+gh attestation verify dist/bedit-linux-x86_64.tar.gz --repo OWNER/REPOSITORY
+```
+
+No private signing key is stored or required. The release workflow needs GitHub
+Actions enabled plus its declared `contents: write`, `id-token: write`, and
+`attestations: write` job permissions. If organization policy blocks OIDC or
+attestations, an administrator must allow them before tagging; do not bypass the
+failed provenance step.
+9. Smoke-install one downloaded published archive into an isolated prefix and
+   confirm uninstall preserves history before announcing the release.
+
+For a fully local packaging rehearsal, produce the seven release binaries for
+each target and run:
 
 ```sh
 scripts/package_release.py --target linux-x86_64  --binary-dir TARGET_DIR --output dist
 scripts/package_release.py --target linux-aarch64 --binary-dir TARGET_DIR --output dist
 scripts/package_release.py --target macos-arm64    --binary-dir TARGET_DIR --output dist
 scripts/package_release.py --target macos-x86_64  --binary-dir TARGET_DIR --output dist
+scripts/release_metadata.py checksums --dist dist
+scripts/release_metadata.py verify-dist --dist dist
 ```
 
-The deterministic packager writes:
+The deterministic packager and metadata validator write:
 
 - `bedit-linux-x86_64.tar.gz`
 - `bedit-linux-aarch64.tar.gz`
@@ -28,15 +73,18 @@ The deterministic packager writes:
 - `SHA256SUMS`
 
 Each archive contains the complete binary payload, production installer,
-README/install notes, manual pages, and license. Verify checksums, extract every
-archive, run `bedit --version`, perform isolated install/uninstall sanity checks,
-and execute real platform/editor boundaries before uploading artifacts to a
-GitHub Release.
+README/install notes, manual pages, and license. The workflows call this same
+packager; archive layout is not duplicated in YAML.
 
-`cargo-dist` was evaluated but not adopted for this milestone. It can package
-multiple binaries and generate checksums, but Bedit must ship its existing
-source/release-shared installer with machine sudo policy, transparent editor
-resolution, reversible mode changes, and history-preserving uninstall semantics.
-The small packager keeps that product contract visible without adding generated
-publishing automation. Revisit cargo-dist for hosted cross-platform builds,
-signing, and GitHub publication after those workflows are approved.
+`cargo-dist` was evaluated but not adopted. Bedit must ship its existing shared
+installer with machine sudo policy, transparent editor resolution, reversible
+mode changes, and history-preserving uninstall semantics. The small packager
+keeps that contract visible while GitHub Actions owns native orchestration,
+provenance, and publication.
+
+GitHub artifact attestations were selected instead of a separate cosign/checksum
+signature because they provide identity-backed keyless Sigstore provenance with
+no repository secret. A separate SBOM is deferred: adding and pinning a second
+Rust packaging tool is not justified for the current small dependency graph.
+Reconsider SPDX or CycloneDX output when a consumer or distribution channel has
+a concrete SBOM requirement.

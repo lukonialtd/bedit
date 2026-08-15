@@ -1,0 +1,138 @@
+name: Reusable release build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: 1.88.0
+
+jobs:
+  release-gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native release-gate dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox ed emacs-nox nano neovim python3-pexpect util-linux vim
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_VERSION"
+          rustc --version
+          cargo --version
+      - name: Full Rust and product release gates
+        run: |
+          cargo fmt -- --check
+          cargo check --locked --all-targets
+          cargo test --locked --all-targets
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          tests/stage4_parity.sh
+          tests/stage5_parity.sh
+          tests/stage6_parity.sh
+          tests/stage7_cutover.sh
+          tests/stage8a_hardening.sh
+          tests/stage8b_dynamic_bvi.sh
+          tests/stage8c_dynamic_editors.sh
+          tests/stage8e_rust_only_editor_coverage.sh
+          tests/stage8f_sudo_history.sh
+          tests/stage9_tui.sh
+          tests/stage9_1_tui.sh
+          tests/editor_session_reporting.sh
+          tests/production_install_release.sh
+          tests/production_temp_prefix.sh
+          tests/ci_release_engineering.sh
+          tests/conformance.sh
+          ./smoke_test.sh
+
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: matrix
+        name: Load tested release target matrix
+        run: echo "matrix=$(scripts/release_metadata.py matrix)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [metadata, release-gates]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.metadata.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust target
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup target add --toolchain "$RUST_VERSION" "${{ matrix.target }}"
+          rustup default "$RUST_VERSION"
+          rustc --version
+          cargo --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build native release payload
+        run: cargo build --locked --release --bins --target "${{ matrix.target }}"
+      - name: Install macOS discovery boundary dependencies
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          brew install emacs nano vim
+          python3 -m pip install --user pexpect
+      - name: Run bounded real macOS discovery boundaries
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          cargo build --locked --bins
+          tests/stage8d_macos_discovery.sh
+      - name: Package through the production packager
+        run: >-
+          scripts/package_release.py
+          --target "${{ matrix.package_target }}"
+          --binary-dir "target/${{ matrix.target }}/release"
+          --output dist
+      - name: Verify archive installs and uninstalls
+        run: scripts/verify_release_archive.sh "dist/${{ matrix.artifact }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.package_target }}
+          path: dist/${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 14
+
+  bundle:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Generate and verify complete checksum manifest
+        run: |
+          scripts/release_metadata.py checksums --dist dist
+          scripts/release_metadata.py verify-dist --dist dist
+          (cd dist && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bedit-release-bundle
+          path: |
+            dist/bedit-linux-x86_64.tar.gz
+            dist/bedit-linux-aarch64.tar.gz
+            dist/bedit-macos-x86_64.tar.gz
+            dist/bedit-macos-arm64.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

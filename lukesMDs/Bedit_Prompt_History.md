@@ -209,3 +209,13 @@ migration. It is intentionally not a verbatim conversation transcript.
     Never touch `/usr/bin` or real test-host install/config/home paths, do not
     claim macOS verification, publish, push, change repository format, add editor
     or TUI features, or reintroduce Perl.
+
+31. Approve GitHub Actions CI and automated release engineering without pushing,
+    tagging, or publishing. Require pinned-toolchain PR/main Rust quality and
+    bounded Linux editor/TUI/installer/package gates, native four-target Linux
+    and macOS release builds through the existing packager, a read-only manually
+    dispatched release candidate, and explicit version-tag-only publication that
+    fails closed on version/artifact/checksum errors. Add keyless provenance,
+    evaluate audit/shell/SBOM tradeoffs, preserve truthful provisional macOS
+    wording until real hosted boundaries run, document the maintainer workflow,
+    test metadata/workflow contracts locally, and commit one focused milestone.
