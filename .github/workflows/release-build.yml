@@ -19,7 +19,7 @@ jobs:
       - name: Install native release-gate dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y busybox ed emacs-nox nano neovim python3-pexpect util-linux vim
+          sudo apt-get install -y busybox ed emacs-nox nano neovim python3-pexpect ripgrep util-linux vim
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
@@ -32,6 +32,7 @@ jobs:
           cargo check --locked --all-targets
           cargo test --locked --all-targets
           cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo build --locked --release --bins
           tests/stage4_parity.sh
           tests/stage5_parity.sh
           tests/stage6_parity.sh
@@ -88,6 +89,7 @@ jobs:
       - name: Install macOS discovery boundary dependencies
         if: matrix.target == 'aarch64-apple-darwin'
         run: |
+          brew untap aws/tap || true
           brew install emacs nano vim
           python3 -m pip install --user pexpect
       - name: Run bounded real macOS discovery boundaries

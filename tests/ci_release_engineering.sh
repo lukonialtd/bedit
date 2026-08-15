@@ -70,6 +70,11 @@ grep -F 'pull_request:' "$CI" >/dev/null || fail 'PR CI trigger missing'
 grep -F 'branches: [main]' "$CI" >/dev/null || fail 'main CI trigger missing'
 grep -F 'contents: read' "$CI" >/dev/null || fail 'CI read-only permission missing'
 ! grep -E 'contents: write|gh release|softprops/action-gh-release' "$CI" >/dev/null || fail 'CI can publish'
+for workflow in "$CI" "$BUILD"; do
+  grep -F 'ripgrep' "$workflow" >/dev/null || fail "Linux gates do not install rg: $workflow"
+done
+grep -F 'cargo build --locked --release --bins' "$CI" >/dev/null ||
+  fail 'Linux CI does not build payload required by temp-prefix release boundary'
 grep -F 'workflow_dispatch:' "$RC" >/dev/null || fail 'release-candidate dispatch trigger missing'
 grep -F 'contents: read' "$RC" >/dev/null || fail 'release-candidate is not read-only'
 ! grep -E 'contents: write|gh release|softprops/action-gh-release|create-release' "$RC" >/dev/null ||
@@ -91,5 +96,14 @@ grep -F 'scripts/release_metadata.py matrix' "$BUILD" >/dev/null || fail 'shared
 grep -F 'scripts/verify_release_archive.sh' "$BUILD" >/dev/null || fail 'archive installability not tested'
 grep -F 'scripts/release_metadata.py checksums' "$BUILD" >/dev/null || fail 'checksum generator not reused'
 grep -F 'scripts/release_metadata.py verify-dist' "$BUILD" >/dev/null || fail 'artifact completeness not checked'
+
+# GitHub's macOS images can carry an unrelated untrusted aws/tap. Remove only
+# that known runner tap before Homebrew resolves Bedit's editor dependencies;
+# never disable Homebrew's trust enforcement globally.
+for workflow in "$CI" "$BUILD"; do
+  grep -F 'brew untap aws/tap' "$workflow" >/dev/null || fail "macOS runner tap cleanup missing: $workflow"
+  ! grep -F 'HOMEBREW_NO_REQUIRE_TAP_TRUST' "$workflow" >/dev/null ||
+    fail "macOS workflow disables Homebrew trust checks: $workflow"
+done
 
 echo '[ci-release] metadata and workflow contract complete'

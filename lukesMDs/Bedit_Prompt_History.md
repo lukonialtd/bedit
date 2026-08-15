@@ -219,3 +219,18 @@ migration. It is intentionally not a verbatim conversation transcript.
     evaluate audit/shell/SBOM tradeoffs, preserve truthful provisional macOS
     wording until real hosted boundaries run, document the maintainer workflow,
     test metadata/workflow contracts locally, and commit one focused milestone.
+
+32. Authorize pushing the accepted CI milestone to the configured origin, then
+    require hosted main CI and a non-publishing release-candidate dry run with
+    four native artifacts, checksum/installability/security validation, and close
+    review of real macOS `lsof` editor boundaries. Require hosted-only failures
+    to be diagnosed and minimally fixed test-first, permit a truthful Stage 8D
+    status update only from real evidence, and stop before creating `v0.1.0` or
+    publishing a release. Initial inspection found no configured Git remote and
+    no authenticated GitHub CLI session, so external execution requires the
+    maintainer to supply/configure the repository origin and authentication.
+
+33. Confirm HTTPS origin and GitHub authentication are configured and authorize
+    resuming from the normal push step. Continue hosted main CI diagnosis and the
+    non-publishing `v0.1.0` release-candidate exercise, but still do not create a
+    version tag or publish a GitHub Release.
