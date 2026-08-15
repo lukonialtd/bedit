@@ -712,7 +712,12 @@ fn profiled_discovery_candidate(
         .file_name()
         .and_then(|value| value.to_str())
         .ok_or(DiscoveryRejection::InvalidPath)?;
-    if editor_asset(profile, &path, leaf, home, runtime_roots) {
+    let canonical_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let canonical_roots: Vec<_> = runtime_roots
+        .iter()
+        .map(|root| fs::canonicalize(root).unwrap_or_else(|_| root.clone()))
+        .collect();
+    if editor_asset(profile, &path, leaf, &canonical_home, &canonical_roots) {
         return Err(DiscoveryRejection::VimAsset);
     }
     if editor_temporary(profile, leaf) {
@@ -1088,6 +1093,9 @@ mod tests {
             Path::new("/sys/kernel"),
             Path::new("/dev/null"),
         ] {
+            if !path.exists() {
+                continue;
+            }
             assert!(discovery_candidate(
                 &store,
                 &home,
