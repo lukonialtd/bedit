@@ -35,7 +35,10 @@ real_vim() {
   BASE="$TMP/vim"; STORE="$BASE/store"; WORK="$BASE/work"
   mkdir -p "$STORE" "$WORK" "$BASE/home"
   printf 'explicit unchanged\n' > "$WORK/a.txt"
-  awk 'BEGIN { for (i=0; i<65536; i++) print "0123456789abcdef" }' > "$WORK/b.txt"
+  # Keep the real descriptor open long enough for a separate lsof process to
+  # observe it reliably; Vim otherwise opens and closes small files between
+  # samples on fast hosted runners.
+  awk 'BEGIN { for (i=0; i<1048576; i++) print "0123456789abcdef" }' > "$WORK/b.txt"
   cp "$WORK/b.txt" "$BASE/original"
   cat > "$BASE/session.vim" <<EOF
 set nomore
