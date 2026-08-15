@@ -1,4 +1,4 @@
-# Stage 8D macOS discovery verification handoff
+# Stage 8D macOS discovery verification
 
 Stage 8D introduces a single `OpenFileDiscovery` seam. Linux retains its
 `/proc/<pid>/fd` backend unchanged; macOS selects a bounded `lsof -Fn -p PID`
@@ -17,8 +17,9 @@ avoiding warning spam.
 macOS discovery defaults to 300 ms, separately from the save poll, and remains
 configurable through `BEDIT_DISCOVERY_SECS`. macOS roots add MacVim/Vim and
 Emacs/Aquamacs application bundles, Homebrew Nano data, and system Emacs support
-data. `/System/Library`, `/usr/lib`, `/private/var/run`, and the `T` subtree of
-macOS per-user temporary folders are rejected. `/Users`, `/Volumes`, `/Library`
+data. `/System/Library`, `/usr/lib`, `/private/var/run`, and immediate editor
+temporary assets in macOS per-user temporary folders are rejected. Nested
+ordinary project files remain eligible. `/Users`, `/Volumes`, `/Library`
 generally, and `/private` generally are not blanket-rejected. Shared Vim, Nano,
 Emacs, repository, exclusion, regular-file, deleted, temporary, and duplicate
 filters remain authoritative; ordinary user `.el` files stay eligible.
@@ -28,8 +29,18 @@ deduplication, malformed output, exact direct argv, missing lsof, command failur
 bounded timeout/process-group cleanup, cadence, user-file acceptance, and macOS
 system/temp rejection. The macOS backend selection test is platform-gated.
 
-This Linux host cannot complete Stage 8D. On a Mac with Rust, lsof, Vim,
-GNU Emacs, and Python 3 (plus `pexpect` when Nano is installed), run:
+Stage 8D received real macOS ARM64 verification on GitHub-hosted `macos-15` in
+CI run `31885163618` (2026-08-15). The job executed the actual bounded `lsof`
+backend and passed same-session second-file discovery for real Vim and GNU
+Emacs, plus Nano because it was installed. Each boundary verified one expected
+revision, rendered content, no unrelated repository entries, successful editor
+exit, and no surviving editor or `lsof` process. The same job passed Rust tests,
+clippy, and native archive installability. Pico compatibility mode and ed remain
+not applicable because their installed/capability model does not expose a stable
+same-session second-file boundary.
+
+To repeat the accepted boundary on a Mac with Rust, lsof, Vim, GNU Emacs, and
+Python 3 (plus `pexpect` when Nano is installed), run:
 
 ```sh
 cargo fmt -- --check
@@ -45,7 +56,7 @@ contents, clean exits, and no surviving editor/lsof processes. It also exercises
 Nano when installed. Pico compatibility mode and ed remain not applicable unless
 the installed implementation exposes a persistent second named-file descriptor.
 
-After those real boundaries pass, run all Stage 4–8C Linux/parity gates on the
-appropriate hosts, inspect the diff, and only then create the Stage 8D milestone
-commit. No Stage 8D completion claim or commit is authorized from Linux-only
-evidence.
+Linux Stage 4–8C regression gates passed in the same hosted CI run. This closes
+the provisional real-Mac verification gap for the implemented Stage 8D scope;
+it does not claim Intel-macOS runtime execution or broader macOS support beyond
+the tested backend/editor set.

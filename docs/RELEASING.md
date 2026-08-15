@@ -30,10 +30,10 @@ scripts/verify_release_archive.sh dist/bedit-linux-x86_64.tar.gz
 
 6. Review the macOS jobs separately. The hosted ARM64 job runs the actual `lsof`
    discovery backend plus bounded real Vim, Emacs, and applicable Nano editor
-   boundaries. A successful hosted run is real macOS runtime evidence and is
-   technically sufficient to close the provisional Stage 8D boundary if the
-   maintainer accepts GitHub-hosted macOS as the acceptance host. Until such a
-   run has completed and been reviewed, Stage 8D remains provisional.
+   boundaries. Stage 8D's real-Mac gap was closed by the successful, reviewed
+   ARM64 hosted boundary in CI run `31885163618`; future releases must keep this
+   job green. Intel artifacts are built and install-tested natively, but this
+   statement does not imply separate Intel editor-discovery runtime coverage.
 7. Create and push the reviewed version tag. The **Publish tagged release**
    workflow revalidates the version, reruns full gates, builds all targets,
    verifies the complete artifact set and checksums, creates GitHub/Sigstore
