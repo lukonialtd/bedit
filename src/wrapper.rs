@@ -902,7 +902,9 @@ fn macos_system_asset(path: &Path) -> bool {
         || path.starts_with("/usr/lib")
         || path.starts_with("/private/var/run")
         || ((path.starts_with("/private/var/folders") || path.starts_with("/var/folders"))
-            && text.contains("/T/"))
+            && text
+                .split_once("/T/")
+                .is_some_and(|(_, relative)| !relative.contains('/')))
 }
 
 fn platform_discovery_roots(profile: DiscoveryProfile, home: &Path) -> Vec<PathBuf> {
@@ -1191,7 +1193,10 @@ mod tests {
     #[test]
     fn linux_discovery_profiles_cover_supported_wrappers() {
         assert_eq!(discovery_profile("bvi"), Some(DiscoveryProfile::Vim));
-        assert_eq!(discovery_profile("bnvim"), Some(DiscoveryProfile::Neovim));
+        assert_eq!(
+            discovery_profile("bnvim"),
+            cfg!(target_os = "linux").then_some(DiscoveryProfile::Neovim)
+        );
         assert_eq!(discovery_profile("bnano"), Some(DiscoveryProfile::Nano));
         assert_eq!(discovery_profile("bpico"), None);
         assert_eq!(discovery_profile("bemacs"), Some(DiscoveryProfile::Emacs));
@@ -1314,11 +1319,17 @@ mod tests {
             io::ErrorKind::NotFound
         );
 
-        let failure = LsofDiscovery::new(PathBuf::from("/bin/false"), Duration::from_secs(1));
+        let failure = env::temp_dir().join(format!("bedit-failing-lsof-{}", std::process::id()));
+        fs::write(&failure, b"#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&failure, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
-            failure.discover_open_files(42).unwrap_err().kind(),
+            LsofDiscovery::new(failure.clone(), Duration::from_secs(1))
+                .discover_open_files(42)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::Other
         );
+        fs::remove_file(failure).unwrap();
 
         use std::os::unix::fs::PermissionsExt;
         let success = env::temp_dir().join(format!("bedit-good-lsof-{}", std::process::id()));
@@ -1383,6 +1394,9 @@ mod tests {
         )));
         assert!(!macos_system_asset(Path::new(
             "/private/var/folders/project/ordinary.txt"
+        )));
+        assert!(!macos_system_asset(Path::new(
+            "/private/var/folders/ab/cd/T/project/ordinary.txt"
         )));
         assert!(macos_system_asset(Path::new(
             "/private/var/folders/ab/cd/T/emacs-temp"

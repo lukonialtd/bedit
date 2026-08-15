@@ -1704,7 +1704,7 @@ mod tests {
             .activity
             .windows(2)
             .all(|pair| pair[0].access.epoch >= pair[1].access.epoch));
-        let row = activity_row(&app.activity[0], 100);
+        let row = activity_row(&app.activity[0], 200);
         assert!(row.contains(&app.activity[0].access.editor));
         assert!(row.contains(&app.activity[0].actor));
         app.jump_activity(&store).unwrap();
