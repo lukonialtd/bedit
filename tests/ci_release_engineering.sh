@@ -102,6 +102,10 @@ grep -F 'scripts/release_metadata.py verify-dist' "$BUILD" >/dev/null || fail 'a
 # never disable Homebrew's trust enforcement globally.
 for workflow in "$CI" "$BUILD"; do
   grep -F 'brew untap aws/tap' "$workflow" >/dev/null || fail "macOS runner tap cleanup missing: $workflow"
+  grep -F 'python3 -m venv "$RUNNER_TEMP/bedit-ci-venv"' "$workflow" >/dev/null ||
+    fail "macOS Python dependencies are not isolated in a virtual environment: $workflow"
+  ! grep -F 'pip install --user' "$workflow" >/dev/null ||
+    fail "macOS workflow uses PEP 668-incompatible user package installation: $workflow"
   ! grep -F 'HOMEBREW_NO_REQUIRE_TAP_TRUST' "$workflow" >/dev/null ||
     fail "macOS workflow disables Homebrew trust checks: $workflow"
 done
