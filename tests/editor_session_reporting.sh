@@ -9,6 +9,14 @@ trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT HUP INT TERM
 fail() { echo "[session-report][FAIL] $*" >&2; exit 1; }
 count() { find "$1/access" -type f -name "*::_::$2::_::*::_::a" 2>/dev/null | wc -l; }
 wait_for() { file=$1; tries=0; while [ ! -e "$file" ] && [ "$tries" -lt 300 ]; do sleep 0.01; tries=$((tries + 1)); done; [ -e "$file" ] || fail "timed out waiting for $file"; }
+wait_count() {
+  store=$1; leaf=$2; expected=$3; tries=0
+  while [ "$(count "$store" "$leaf")" -ne "$expected" ] && [ "$tries" -lt 1000 ]; do
+    sleep 0.01; tries=$((tries + 1))
+  done
+  actual=$(count "$store" "$leaf")
+  [ "$actual" -eq "$expected" ] || fail "save $expected was not published (found $actual)"
+}
 
 BASE="$TMP/three"; mkdir -p "$BASE/work" "$BASE/store"
 printf 'original\n' >"$BASE/work/demo.txt"
@@ -29,7 +37,7 @@ chmod 755 "$BASE/editor"; mkdir "$BASE/sync"
   "$BVI" demo.txt) >"$BASE/out" 2>"$BASE/err" & wrapper=$!
 for n in 1 2 3; do
   wait_for "$BASE/sync/saved-$n"
-  [ "$(count "$BASE/store" demo.txt)" -eq "$n" ] || fail "save $n was not published"
+  wait_count "$BASE/store" demo.txt "$n"
   ! grep -E 'accessed and edited|revisions captured|^--- |^\+\+\+ |^@@ ' "$BASE/out" >/dev/null || fail "save $n leaked routine output while editor was running"
   : >"$BASE/sync/continue-$n"
 done
@@ -92,7 +100,7 @@ EOF
 chmod 755 "$BASE/bin/diff" "$BASE/editor"
 (cd "$BASE/work" && PATH="$BASE/bin:/usr/bin:/bin" HOME="$BASE" BEDIT_HOME="$BASE/store" BEDIT_EDITOR="$BASE/editor" BEDIT_POLL_SECS=0.005 SESSION_TARGET="$BASE/work/a.txt" SESSION_SYNC="$BASE/sync" "$BVI" a.txt) >"$BASE/out" 2>"$BASE/err" & wrapper=$!
 wait_for "$BASE/sync/saved"
-[ "$(count "$BASE/store" a.txt)" -eq 1 ] || fail 'fallback revision was not published'
+wait_count "$BASE/store" a.txt 1
 ! grep -i 'backup-only revision' "$BASE/out" "$BASE/err" >/dev/null || fail 'fallback warning leaked into editor session'
 : >"$BASE/sync/continue"; wait "$wrapper"
 grep -F 'preserved backup-only revision 1' "$BASE/err" >/dev/null || fail 'deferred fallback warning missing'
