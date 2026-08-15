@@ -567,7 +567,9 @@ fn discover_tracks(
             observed: Some(baseline.clone()),
             baseline,
         });
-        let expected = env::var_os("BEDIT_DISCOVERY_EXPECT").map(PathBuf::from);
+        let expected = env::var_os("BEDIT_DISCOVERY_EXPECT")
+            .map(PathBuf::from)
+            .map(|path| fs::canonicalize(&path).unwrap_or(path));
         if expected
             .as_ref()
             .is_none_or(|expected| expected == &marker_path)
