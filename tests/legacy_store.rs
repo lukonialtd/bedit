@@ -45,12 +45,13 @@ fn reads_and_renders_a_legacy_format_store() {
     let store = Store::new(config);
     let revisions = store.revisions().unwrap();
     assert_eq!(revisions.len(), 1);
-    assert_eq!(revisions[0].access.path, file);
+    let canonical_file = fs::canonicalize(&file).unwrap();
+    assert_eq!(revisions[0].access.path, canonical_file);
     assert_eq!(fs::read(&revisions[0].backup).unwrap(), b"before\n");
     assert_eq!(store.render(&revisions[0]).unwrap(), b"after\n");
     let index = store.index_entries().unwrap();
     assert_eq!(index.len(), 3);
-    assert_eq!(index[0].branch, file.parent().unwrap());
+    assert_eq!(index[0].branch, canonical_file.parent().unwrap());
     fs::remove_dir_all(root).unwrap();
 }
 
