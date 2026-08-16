@@ -1,18 +1,20 @@
 # Trusted-fd security architecture
 
-## Existing privileged call graph
+## Migrated privileged call graph
 
-History publication currently flows through `create_revision`, pathname-based
-`Store::revisions`, `RepositoryLock::acquire`, `publish_revision`, `atomic_write`,
-and index-link creation. The mirror child drops credentials, but those routines
-reopen absolute descendants after validation. The installer likewise performs
-destination `mkdir`, `install`, `cp`, `mv`, `ln`, redirection, and recursive
-removal in the shell after pathname checks. These are the remaining TOCTOU
-boundaries.
+History publication and enumeration open one trusted repository root and use
+owned descriptors for every record directory, lock, staging file, immutable
+final, tag, actor, and index link. Rendering reopens records through the same
+trusted-root rules. The mirror child permanently drops groups, GID, and UID
+before opening the invoking user's trusted repository.
 
-## Proposed API
+`install_bedit.sh` now performs option parsing, prompting, source selection, and
+user shell-startup orchestration only. Its internal Rust helper owns prefix,
+payload, manpage, machine-config, backup, upgrade, and uninstall mutations.
 
-The Linux implementation will expose only an owned `TrustedDir` and narrow
+## TrustedDir API
+
+The Linux implementation exposes only an owned `TrustedDir` and narrow
 operations:
 
 - `open_root()` and `open_beneath(relative_components, owner)`
@@ -53,5 +55,21 @@ never accepts an absolute destination below its initial root fd and never uses
 shell destination mutation commands. Managed-file replacement requires content
 or manifest proof; unexpected symlinks and special files fail closed.
 
-Non-Linux privileged mirror publication and system installation remain
-unsupported until an equivalent descriptor-confined implementation exists.
+The helper validates every payload as a no-follow regular executable before it
+opens or creates the destination prefix. Existing unrelated commands move to
+same-directory backups without replacement. Recursive uninstall opens every
+directory and never traverses a symlink.
+
+## Deterministic races and portability
+
+Unit-only checkpoints swap installer `bin`, installer `libexec`, and uninstall
+`bin` paths after descriptor acquisition. Foundation tests also swap record and
+lock paths and pre-place malicious staging, final, and lock symlinks. Each
+operation remains attached to its original inode or fails closed, with an
+independent victim sentinel asserted unchanged.
+
+The checkpoints are compiled only into Rust unit-test builds and expose no
+environment-controlled path. Linux uses `openat2` resolution constraints and
+`renameat2(RENAME_NOREPLACE)`. Non-Linux builds use an explicit unsupported
+trusted-filesystem backend, so repository mutation and installation fail closed
+until an equivalent descriptor-confined implementation exists.

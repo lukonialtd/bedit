@@ -238,6 +238,19 @@ impl TrustedDir {
     ) -> io::Result<()> {
         let final_name = component(final_name)?;
         let staging_name = component(staging_name)?;
+        match fs::statat(&self.fd, final_name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat)
+                if fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::RegularFile
+                    && stat.st_nlink == 1 => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "replacement destination is not a single-link regular file",
+                ))
+            }
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => return Err(error.into()),
+        }
         let mut file = self.create_file(staging_name, mode)?;
         let result = (|| {
             file.write_all(bytes)?;
@@ -347,6 +360,14 @@ mod tests {
         assert!(repo
             .write_noreplace("final", ".stage", b"attack", 0o600)
             .is_err());
+        symlink(
+            base.join("victim/sentinel"),
+            base.join("repo/replace-final"),
+        )
+        .unwrap();
+        assert!(repo
+            .write_replace("replace-final", ".replace-stage", b"attack", 0o600)
+            .is_err());
         assert_eq!(
             fs::read(base.join("victim/sentinel")).unwrap(),
             b"unchanged"
@@ -371,6 +392,58 @@ mod tests {
         assert_eq!(fs::read(base.join("detached/record")).unwrap(), b"safe");
         assert!(fs::read_dir(base.join("victim")).unwrap().next().is_none());
         fs::remove_file(base.join("repo/records")).unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn malicious_staging_and_lock_entries_fail_closed() {
+        let base = base("staging-lock");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("repo")).unwrap();
+        fs::write(base.join("victim"), b"unchanged").unwrap();
+        symlink(base.join("victim"), base.join("repo/.stage")).unwrap();
+        symlink(
+            base.join("victim"),
+            base.join("repo/.bedit-publication.lock"),
+        )
+        .unwrap();
+        let repo = TrustedDir::open_absolute(&base.join("repo")).unwrap();
+        assert!(repo
+            .write_noreplace("record", ".stage", b"attack", 0o600)
+            .is_err());
+        assert!(repo
+            .open_or_create_regular(".bedit-publication.lock", 0o600)
+            .is_err());
+        assert_eq!(fs::read(base.join("victim")).unwrap(), b"unchanged");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn opened_lock_inode_survives_lock_path_swap() {
+        let base = base("lock-swap");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("repo")).unwrap();
+        fs::write(base.join("victim"), b"unchanged").unwrap();
+        let repo = TrustedDir::open_absolute(&base.join("repo")).unwrap();
+        let lock = repo
+            .open_or_create_regular(".bedit-publication.lock", 0o600)
+            .unwrap();
+        fs::rename(
+            base.join("repo/.bedit-publication.lock"),
+            base.join("detached-lock"),
+        )
+        .unwrap();
+        symlink(
+            base.join("victim"),
+            base.join("repo/.bedit-publication.lock"),
+        )
+        .unwrap();
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+        repo.write_noreplace("record", ".stage", b"safe", 0o600)
+            .unwrap();
+        assert_eq!(fs::read(base.join("victim")).unwrap(), b"unchanged");
+        assert_eq!(fs::read(base.join("repo/record")).unwrap(), b"safe");
+        fs::remove_file(base.join("repo/.bedit-publication.lock")).unwrap();
         fs::remove_dir_all(base).unwrap();
     }
 }

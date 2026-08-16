@@ -73,7 +73,7 @@ impl Store {
     pub fn revisions(&self) -> io::Result<Vec<Revision>> {
         #[cfg(target_os = "linux")]
         {
-            return self.trusted_revisions();
+            self.trusted_revisions()
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -222,6 +222,18 @@ impl Store {
     }
 
     pub fn index_entries(&self) -> io::Result<Vec<IndexEntry>> {
+        #[cfg(target_os = "linux")]
+        {
+            self.trusted_index_entries()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.path_index_entries()
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn path_index_entries(&self) -> io::Result<Vec<IndexEntry>> {
         let mut result = Vec::new();
         if !self.config.dirs.is_dir() {
             return Ok(result);
@@ -266,11 +278,89 @@ impl Store {
         Ok(result)
     }
 
-    pub fn render(&self, revision: &Revision) -> io::Result<Vec<u8>> {
-        let Some(diff) = &revision.diff else {
-            return fs::read(&revision.backup);
+    #[cfg(target_os = "linux")]
+    fn trusted_index_entries(&self) -> io::Result<Vec<IndexEntry>> {
+        let root = match TrustedDir::open_absolute(&self.config.root) {
+            Ok(root) => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
         };
-        render_with_patch(&self.config.root, &revision.backup, diff)
+        let dirs = match trusted_config_child(&root, &self.config.root, &self.config.dirs) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut result = Vec::new();
+        for name in dirs.entries()? {
+            let Some(name) = name.to_str() else { continue };
+            let directory = dirs.child_dir(name)?;
+            let branch = PathBuf::from(
+                String::from_utf8(directory.read_file(".branch")?)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+                    .trim(),
+            );
+            for entry in directory.entries()? {
+                let Some(entry) = entry.to_str() else {
+                    continue;
+                };
+                if entry == ".branch" {
+                    continue;
+                }
+                for kind in ['a', 'b', 'd'] {
+                    let synthetic = format!("index::_::{entry}");
+                    if let Some((_, leaf, revision)) = parse_record_name(&synthetic, kind) {
+                        result.push(IndexEntry {
+                            branch: branch.clone(),
+                            leaf,
+                            revision,
+                            kind,
+                            target: directory.read_link(entry)?,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        result.sort_by(|a, b| {
+            a.branch
+                .cmp(&b.branch)
+                .then(a.leaf.cmp(&b.leaf))
+                .then(a.revision.cmp(&b.revision))
+                .then(a.kind.cmp(&b.kind))
+        });
+        Ok(result)
+    }
+
+    pub fn render(&self, revision: &Revision) -> io::Result<Vec<u8>> {
+        #[cfg(target_os = "linux")]
+        {
+            let root = TrustedDir::open_absolute(&self.config.root)?;
+            let backups = trusted_config_child(&root, &self.config.root, &self.config.backups)?;
+            let backup = backups.read_file(&crate::paths::record_name(
+                &revision.key,
+                &revision.leaf,
+                revision.number,
+                'b',
+            ))?;
+            let Some(_) = &revision.diff else {
+                return Ok(backup);
+            };
+            let edits = trusted_config_child(&root, &self.config.root, &self.config.edits)?;
+            let diff = edits.read_file(&crate::paths::record_name(
+                &revision.key,
+                &revision.leaf,
+                revision.number,
+                'd',
+            ))?;
+            render_bytes_with_patch(&backup, &diff)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let Some(diff) = &revision.diff else {
+                return fs::read(&revision.backup);
+            };
+            render_with_patch(&self.config.root, &revision.backup, diff)
+        }
     }
 }
 
@@ -307,7 +397,7 @@ fn trusted_config_child(
     root.child_dir(name)
 }
 
-fn parse_access_bytes(content: &[u8]) -> io::Result<AccessRecord> {
+pub(crate) fn parse_access_bytes(content: &[u8]) -> io::Result<AccessRecord> {
     let line = content.split(|b| *b == b'\n').next().unwrap_or(&[]);
     let normalized: Vec<u8> = line
         .iter()
@@ -337,6 +427,7 @@ fn parse_access_bytes(content: &[u8]) -> io::Result<AccessRecord> {
     })
 }
 
+#[cfg(not(target_os = "linux"))]
 fn render_with_patch(root: &Path, backup: &Path, diff: &Path) -> io::Result<Vec<u8>> {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -350,6 +441,48 @@ fn render_with_patch(root: &Path, backup: &Path, diff: &Path) -> io::Result<Vec<
         .arg(&output)
         .arg(backup)
         .arg(diff)
+        .status();
+    let rendered = match status {
+        Ok(status) if status.success() => fs::read(&output),
+        Ok(status) => Err(io::Error::other(format!("patch exited with {status}"))),
+        Err(error) => Err(error),
+    };
+    let _ = fs::remove_dir_all(&temporary);
+    rendered
+}
+
+#[cfg(target_os = "linux")]
+fn render_bytes_with_patch(backup: &[u8], diff: &[u8]) -> io::Result<Vec<u8>> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let temporary = std::env::temp_dir().join(format!(
+        ".bedit-render-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    fs::create_dir(&temporary)?;
+    let write = |name: &str, bytes: &[u8]| -> io::Result<PathBuf> {
+        let path = temporary.join(name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(&path)?;
+        file.write_all(bytes)?;
+        Ok(path)
+    };
+    let backup_path = write("backup", backup)?;
+    let diff_path = write("diff", diff)?;
+    let output = temporary.join("out");
+    let status = Command::new("patch")
+        .args(["-s", "-N", "-o"])
+        .arg(&output)
+        .arg(backup_path)
+        .arg(diff_path)
         .status();
     let rendered = match status {
         Ok(status) if status.success() => fs::read(&output),

@@ -304,9 +304,11 @@ impl Repository {
             else {
                 continue;
             };
+            // Enumeration validates every recognized allocation record while
+            // the lock is held, even when it belongs to another file.
+            let bytes = self.access.read_file(name)?;
+            let _ = crate::store::parse_access_bytes(&bytes)?;
             if candidate_key == key && candidate_leaf == leaf {
-                // Opening the record rejects symlink, special, and multi-link entries.
-                let _ = self.access.open_regular(name, false)?;
                 maximum = maximum.max(number);
             }
         }
@@ -746,16 +748,17 @@ mod tests {
         let path = base.join("work/shared.txt");
         let config = Config::load(base.join("store"), &base.join("missing"), &base).unwrap();
         let mut writers = Vec::new();
-        for value in 0..16 {
+        for value in 0..32 {
             let path = path.clone();
             let config = config.clone();
             writers.push(std::thread::spawn(move || {
+                let before = format!("before-{value}\n");
                 let content = format!("writer-{value}\n");
                 create_revision(
                     &Store::new(config),
                     &path,
                     "vi",
-                    content.as_bytes(),
+                    before.as_bytes(),
                     content.as_bytes(),
                 )
                 .unwrap();
@@ -766,31 +769,38 @@ mod tests {
         }
         let store = Store::new(config);
         let revisions = store.revisions().unwrap();
-        assert_eq!(revisions.len(), 16);
+        assert_eq!(revisions.len(), 32);
         assert_eq!(
             revisions
                 .iter()
                 .map(|revision| revision.number)
                 .collect::<Vec<_>>(),
-            (1..=16).collect::<Vec<_>>()
+            (1..=32).collect::<Vec<_>>()
         );
         let mut contents = revisions
             .iter()
             .map(|revision| String::from_utf8(store.render(revision).unwrap()).unwrap())
             .collect::<Vec<_>>();
         contents.sort();
-        let mut expected = (0..16)
+        let mut expected = (0..32)
             .map(|value| format!("writer-{value}\n"))
             .collect::<Vec<_>>();
         expected.sort();
         assert_eq!(contents, expected);
-        assert!(fs::read_dir(&store.config().root)
-            .unwrap()
-            .all(|entry| !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".bedit-write-")));
+        assert_eq!(fs::read_dir(&store.config().access).unwrap().count(), 32);
+        assert_eq!(fs::read_dir(&store.config().backups).unwrap().count(), 32);
+        assert_eq!(fs::read_dir(&store.config().edits).unwrap().count(), 32);
+        for directory in [
+            &store.config().root,
+            &store.config().access,
+            &store.config().backups,
+            &store.config().edits,
+        ] {
+            assert!(fs::read_dir(directory).unwrap().all(|entry| {
+                let name = entry.unwrap().file_name();
+                !name.to_string_lossy().starts_with(".bedit-") || name == ".bedit-publication.lock"
+            }));
+        }
         fs::remove_dir_all(base).unwrap();
     }
 

@@ -9,5 +9,8 @@ pub mod paths;
 pub mod store;
 #[cfg(target_os = "linux")]
 pub mod trusted_fs;
+#[cfg(not(target_os = "linux"))]
+#[path = "trusted_fs_unsupported.rs"]
+pub mod trusted_fs;
 pub mod tui;
 pub mod wrapper;

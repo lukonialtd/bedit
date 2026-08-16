@@ -59,6 +59,7 @@ pub fn main(args: &[String]) -> io::Result<()> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn install(
     prefix_path: &Path,
     config_path: Option<&Path>,
@@ -77,21 +78,25 @@ fn install(
         None
     };
     let prefix = TrustedDir::open_or_create_absolute(prefix_path, 0o755)?;
+    checkpoint("installer-prefix-opened");
     let bin = prefix.child_dir_create("bin", 0o755)?;
+    checkpoint("installer-bin-opened");
     let libexec_parent = prefix.child_dir_create("libexec", 0o755)?;
+    checkpoint("installer-libexec-opened");
     let libexec = libexec_parent.child_dir_create("bedit", 0o755)?;
+    migrate_legacy_install(&bin, &libexec)?;
     let man = prefix
         .child_dir_create("share", 0o755)?
         .child_dir_create("man", 0o755)?
         .child_dir_create("man1", 0o755)?;
 
     if let Some(source) = &source {
-        let release = source_release(&source)?;
+        let release = source_release(source)?;
         let versions = libexec.child_dir_create("versions", 0o755)?;
         let instance = format!("{}-{}-{}", release, std::process::id(), nonce());
         let instance_dir = versions.child_dir_create(&instance, 0o755)?;
         for name in NAMES {
-            copy_payload(&source, &instance_dir, &format!("{name}-rust"))?;
+            copy_payload(source, &instance_dir, &format!("{name}-rust"))?;
         }
         replace_managed_link(
             &libexec,
@@ -147,6 +152,69 @@ fn install(
     Ok(())
 }
 
+fn migrate_legacy_install(bin: &TrustedDir, libexec: &TrustedDir) -> io::Result<()> {
+    for name in NAMES {
+        let legacy = format!("{name}-rust");
+        match libexec.stat_nofollow(&legacy) {
+            Ok(stat)
+                if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                    && stat.st_nlink == 1 =>
+            {
+                libexec.rename_noreplace(&legacy, &format!("{legacy}.previous"))?;
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsafe legacy payload inode",
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for name in ["bedit", "bed", "bvi", "bnano", "bpico", "bemacs"] {
+        let stale = format!("{name}-perl");
+        match bin.stat_nofollow(&stale) {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => {
+                let target = bin.read_link(&stale)?;
+                if target.ends_with(Path::new(&format!("libexec/bedit/{stale}"))) {
+                    bin.unlink_file(&stale)?;
+                } else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unsafe stale migration link",
+                    ));
+                }
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsafe stale migration destination",
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        match libexec.stat_nofollow(&stale) {
+            Ok(stat)
+                if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                    && stat.st_nlink == 1 =>
+            {
+                libexec.unlink_file(&stale)?;
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsafe stale migration payload",
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn validate_payload(source: &TrustedDir) -> io::Result<()> {
     let _ = source_release(source)?;
     for name in NAMES {
@@ -173,6 +241,7 @@ fn uninstall(
         Err(error) => return Err(error),
     };
     let bin = optional_child(&prefix, "bin")?;
+    checkpoint("uninstall-bin-opened");
     let man = optional_descendant(&prefix, &["share", "man", "man1"])?;
     let libexec_parent = optional_child(&prefix, "libexec")?;
     let libexec = match &libexec_parent {
@@ -556,4 +625,147 @@ fn nonce() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos()
+}
+
+#[cfg(not(test))]
+fn checkpoint(_: &str) {}
+
+#[cfg(test)]
+type TestHook = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+static TEST_HOOK: std::sync::Mutex<Option<(&'static str, TestHook)>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn checkpoint(name: &str) {
+    let hook = {
+        let mut slot = TEST_HOOK.lock().unwrap();
+        if slot.as_ref().is_some_and(|(expected, _)| *expected == name) {
+            slot.take().map(|(_, hook)| hook)
+        } else {
+            None
+        }
+    };
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::path::PathBuf;
+
+    static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn fixture(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("bedit-installer-{name}-{}", std::process::id()))
+    }
+
+    fn payload(base: &Path) -> PathBuf {
+        let source = base.join("payload");
+        std::fs::create_dir_all(&source).unwrap();
+        for name in NAMES {
+            let path = source.join(format!("{name}-rust"));
+            std::fs::write(&path, b"#!/bin/sh\n# bedit payload\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        source
+    }
+
+    fn run_install(base: &Path, source: &Path) -> io::Result<()> {
+        install(
+            &base.join("prefix"),
+            None,
+            "transparent",
+            "root_and_user",
+            source,
+            base,
+            &[("vi".into(), "bvi".into())],
+            true,
+        )
+    }
+
+    fn arm(expected: &'static str, hook: impl FnOnce() + Send + 'static) {
+        *TEST_HOOK.lock().unwrap() = Some((expected, Box::new(hook)));
+    }
+
+    #[test]
+    fn bin_swap_after_fd_acquisition_cannot_redirect_install() {
+        let _serial = TEST_SERIAL.lock().unwrap();
+        let base = fixture("bin-swap");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("victim")).unwrap();
+        std::fs::write(base.join("victim/sentinel"), b"unchanged").unwrap();
+        let source = payload(&base);
+        let swap = base.clone();
+        arm("installer-bin-opened", move || {
+            std::fs::rename(swap.join("prefix/bin"), swap.join("detached-bin")).unwrap();
+            symlink(swap.join("victim"), swap.join("prefix/bin")).unwrap();
+        });
+        run_install(&base, &source).unwrap();
+        assert_eq!(
+            std::fs::read(base.join("victim/sentinel")).unwrap(),
+            b"unchanged"
+        );
+        assert!(base.join("detached-bin/bedit").is_symlink());
+        std::fs::remove_file(base.join("prefix/bin")).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn libexec_swap_after_fd_acquisition_cannot_redirect_install() {
+        let _serial = TEST_SERIAL.lock().unwrap();
+        let base = fixture("libexec-swap");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("victim")).unwrap();
+        std::fs::write(base.join("victim/sentinel"), b"unchanged").unwrap();
+        let source = payload(&base);
+        let swap = base.clone();
+        arm("installer-libexec-opened", move || {
+            std::fs::rename(swap.join("prefix/libexec"), swap.join("detached-libexec")).unwrap();
+            symlink(swap.join("victim"), swap.join("prefix/libexec")).unwrap();
+        });
+        run_install(&base, &source).unwrap();
+        assert_eq!(
+            std::fs::read(base.join("victim/sentinel")).unwrap(),
+            b"unchanged"
+        );
+        assert!(base
+            .join("detached-libexec/bedit/install-manifest")
+            .is_file());
+        std::fs::remove_file(base.join("prefix/libexec")).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn uninstall_swap_stays_attached_to_opened_bin() {
+        let _serial = TEST_SERIAL.lock().unwrap();
+        let base = fixture("uninstall-swap");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("victim")).unwrap();
+        std::fs::write(base.join("victim/sentinel"), b"unchanged").unwrap();
+        let source = payload(&base);
+        run_install(&base, &source).unwrap();
+        let swap = base.clone();
+        arm("uninstall-bin-opened", move || {
+            std::fs::rename(swap.join("prefix/bin"), swap.join("detached-bin")).unwrap();
+            symlink(swap.join("victim"), swap.join("prefix/bin")).unwrap();
+        });
+        uninstall(
+            &base.join("prefix"),
+            None,
+            &[("vi".into(), "bvi".into())],
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(base.join("victim/sentinel")).unwrap(),
+            b"unchanged"
+        );
+        assert!(!base.join("detached-bin/bedit").exists());
+        std::fs::remove_file(base.join("prefix/bin")).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }
