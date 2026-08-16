@@ -37,15 +37,35 @@ pub struct IndexEntry {
 
 pub struct Store {
     config: Config,
+    mirror: Option<Config>,
 }
 
 impl Store {
     pub fn new(config: Config) -> Self {
-        Self { config }
+        Self {
+            config,
+            mirror: None,
+        }
+    }
+
+    pub fn with_mirror(config: Config, mirror: Config) -> Self {
+        Self {
+            config,
+            mirror: Some(mirror),
+        }
+    }
+
+    pub fn from_environment() -> io::Result<Self> {
+        let (config, mirror) = Config::targets_from_environment()?;
+        Ok(Self { config, mirror })
     }
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    pub fn mirror_config(&self) -> Option<&Config> {
+        self.mirror.as_ref()
     }
 
     pub fn revisions(&self) -> io::Result<Vec<Revision>> {

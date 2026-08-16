@@ -1,9 +1,11 @@
 # Sudo history ownership
 
 Bedit reads the root-controlled machine policy from `/etc/bedit/config.toml`.
-`sudo_history = "root"` is the default and consolidates privileged-file history
-in root's Bedit repository; `"user"` routes it to the invoking account's Bedit
-repository. Unknown or malformed values stop before repository selection.
+`sudo_history = "root_and_user"` is the default. Each sudo save is published
+first to root's central privileged audit and then mirrored to the validated
+invoker's personal repository. `"root_only"` disables the personal mirror.
+Legacy `"root"` and `"user"` map to `root_only` and `root_and_user`; other values
+stop before repository selection.
 
 Sudo context is trusted only when the effective UID is 0 and `SUDO_UID` resolves
 through the system account database to the same non-root account named by
@@ -12,18 +14,19 @@ with stray sudo variables remains root. Root and invoking-user homes likewise
 come from the account database; inherited `HOME`, including `sudo -H`/`sudo -E`
 variations, does not select sudo history.
 
-One `RuntimeIdentity` is resolved when a CLI command or editor session starts.
-The session's explicit and dynamically discovered files therefore share the
-same repository owner and actor. The legacy four-field access record remains
-unchanged. When actor differs from history owner, an optional actor sidecar is
-stored under `actors/`; readers without sidecar support continue to read the
-repository, while current history/listing output shows the recorded actor.
+One `RuntimeIdentity` and publication target set is resolved when a CLI command
+or editor session starts. Explicit and dynamically discovered files therefore
+share the same actor and canonical-plus-mirror targets. Each save is observed and
+prepared once. Root publication is mandatory and precedes the user mirror; a
+mirror failure preserves root history and is reported after editor control is
+safe. The legacy four-field access record remains unchanged. When actor differs
+from history owner, an optional actor sidecar is stored under `actors/`.
 
-For `sudo_history = "user"`, Bedit changes ownership only on repository
-directories and objects it creates during that operation. It does not recursively
-change existing repository content.
+For the user mirror, Bedit changes ownership only on repository directories and
+objects it creates during that operation. It does not recursively change existing
+repository content.
 
 `tests/stage8f_sudo_history.sh` uses `DESTDIR`, `BEDIT_CONFIG_DIR`, and the
-debug-only runtime config seam, never `/etc/bedit/config.toml`. Passwordless sudo
-is unavailable on the development host, so a real sudo boundary is deferred;
-the identity/account matrix and publication behavior use injected accounts.
+debug-only runtime config seam, never `/etc/bedit/config.toml`. Real two-user
+boundaries use only temporary files and narrowly scoped, immediately removed
+sudoers entries when needed.

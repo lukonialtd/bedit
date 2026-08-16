@@ -23,7 +23,8 @@ Usage: ./install_bedit.sh [OPTIONS]
   --scope user|system       Install for this user or all users
   --prefix PATH             Override ~/.local or /usr/local
   --mode named|transparent  Named commands only, or named plus editor shims
-  --sudo-history root|user  Machine sudo-history policy (default: root)
+  --sudo-history root_and_user|root_only
+                            Machine sudo-history policy (default: root_and_user)
   --from-build PATH         Directory containing all seven *-rust binaries
   --non-interactive         Use deterministic defaults and never prompt
   --path-update yes|no      Explicitly allow/decline shell PATH modification
@@ -31,7 +32,7 @@ Usage: ./install_bedit.sh [OPTIONS]
   --purge-config            With --uninstall, also remove machine config
   --help                    Show this help
 
-Defaults: user scope (~/.local), named mode, sudo history owned by root.
+Defaults: user scope (~/.local), named mode, sudo history mirrored to root and user.
 EOF
 }
 
@@ -57,7 +58,12 @@ done
 
 case ${SCOPE:-user} in user|system) ;; *) die '--scope must be user or system' ;; esac
 case ${MODE:-named} in named|transparent) ;; *) die '--mode must be named or transparent' ;; esac
-case ${SUDO_HISTORY:-root} in root|user) ;; *) die '--sudo-history must be root or user' ;; esac
+case ${SUDO_HISTORY:-root_and_user} in
+  root_and_user|root_only) ;;
+  root) SUDO_HISTORY=root_only ;;
+  user) SUDO_HISTORY=root_and_user ;;
+  *) die '--sudo-history must be root_and_user or root_only' ;;
+esac
 case $PATH_UPDATE in ask|yes|no) ;; *) die '--path-update must be yes or no' ;; esac
 [ "$PURGE_CONFIG" -eq 0 ] || [ "$UNINSTALL" -eq 1 ] || die '--purge-config requires --uninstall'
 
@@ -77,17 +83,16 @@ if [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
   fi
   if [ -z "$SUDO_HISTORY" ]; then
     printf '%s\n' 'Where should Bedit store history for files edited via sudo?' \
-      "  1. Root's Bedit repository (default; central admin audit)" \
-      "  2. The invoking user's Bedit repository"
+      "  1. Root's and the invoking user's Bedit repositories (default)" \
+      "  2. Root's Bedit repository only"
     printf 'Selection [1]: '
     IFS= read -r answer || answer=
-    case $answer in ''|1) SUDO_HISTORY=root ;; 2) SUDO_HISTORY=user ;; *) die 'selection must be 1 or 2' ;; esac
+    case $answer in ''|1) SUDO_HISTORY=root_and_user ;; 2) SUDO_HISTORY=root_only ;; *) die 'selection must be 1 or 2' ;; esac
   fi
 fi
 
 SCOPE=${SCOPE:-user}
 MODE=${MODE:-named}
-SUDO_HISTORY=${SUDO_HISTORY:-root}
 if [ -z "$PREFIX" ]; then
   if [ "$SCOPE" = user ]; then
     PREFIX=${HOME:?HOME is required}/.local
@@ -113,6 +118,15 @@ LIBEXEC="$DESTDIR$PREFIX/libexec/bedit"
 MAN="$DESTDIR$PREFIX/share/man/man1"
 CONFIG_DIR=${BEDIT_CONFIG_DIR:-"$DESTDIR/etc/bedit"}
 CONFIG="$CONFIG_DIR/config.toml"
+
+if [ -z "$SUDO_HISTORY" ] && [ -f "$CONFIG" ]; then
+  existing_policy=$(awk -F= '/^[[:space:]]*sudo_history[[:space:]]*=/ { gsub(/[[:space:]"]/, "", $2); print $2; exit }' "$CONFIG")
+  case $existing_policy in
+    root|root_only) SUDO_HISTORY=root_only ;;
+    user|root_and_user) SUDO_HISTORY=root_and_user ;;
+  esac
+fi
+SUDO_HISTORY=${SUDO_HISTORY:-root_and_user}
 
 is_bedit_shim() {
   file=$1
@@ -314,7 +328,7 @@ write_config() {
 if [ "$SCOPE" = system ] || [ -n "${BEDIT_CONFIG_DIR-}" ]; then
   write_config
 else
-  echo 'User install does not change machine sudo policy; root remains the runtime default unless an administrator sets /etc/bedit/config.toml.'
+  echo 'User install does not change machine sudo policy; root-and-user mirroring remains the runtime default unless an administrator sets /etc/bedit/config.toml.'
 fi
 
 if [ "$SCOPE" = user ]; then

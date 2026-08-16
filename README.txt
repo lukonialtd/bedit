@@ -65,19 +65,21 @@ Useful unattended examples:
 
   ./install_bedit.sh --non-interactive --scope user --mode named
   sudo ./install_bedit.sh --non-interactive --scope system --mode transparent
-  sudo ./install_bedit.sh --non-interactive --scope system --sudo-history user
+  sudo ./install_bedit.sh --non-interactive --scope system --sudo-history root_only
 
 SUDO HISTORY
 
 The machine policy is `/etc/bedit/config.toml` and defaults to:
 
-  sudo_history = "root"
+  sudo_history = "root_and_user"
 
-Root policy provides one central privileged-file audit while revision actor
-metadata retains the validated invoking human. `sudo_history = "user"` instead
-routes sudo edits to that account's repository. A user-only installation does
-not request privilege merely to change `/etc`; an administrator can set the
-machine policy later. There is no per-user override.
+The default publishes each validated sudo save first to root's central privileged
+audit and then mirrors the same event into the invoking user's personal history.
+`sudo_history = "root_only"` keeps only the mandatory root audit. Legacy `root`
+and `user` spellings are read as `root_only` and `root_and_user` during the
+pre-release transition. A user-only installation does not request privilege
+merely to change `/etc`; an administrator can set the machine policy later.
+There is no per-user override.
 
 UPGRADE AND UNINSTALL
 

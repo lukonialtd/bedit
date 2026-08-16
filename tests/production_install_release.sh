@@ -66,13 +66,13 @@ HOME="$TMP/user-home" PATH="$TMP/user-home/.local/bin:/usr/bin:/bin" \
   "$ROOT/install_bedit.sh" --non-interactive --scope user --from-build "$PAYLOAD" >"$TMP/path-present.out"
 ! grep -F 'is not on PATH' "$TMP/path-present.out" >/dev/null || fail 'PATH-present false warning'
 
-# System/named layout is exercised only below DESTDIR and defaults sudo policy to root.
+# System/named layout is exercised only below DESTDIR and defaults to dual sudo history.
 DESTDIR="$TMP/system-root" HOME="$TMP/system-home" PATH=/usr/bin:/bin \
   "$ROOT/install_bedit.sh" --non-interactive --scope system --from-build "$PAYLOAD" >/dev/null
 for name in $NAMES; do
   [ -L "$TMP/system-root/usr/local/bin/$name" ] || fail "system named command $name"
 done
-grep -Fx 'sudo_history = "root"' "$TMP/system-root/etc/bedit/config.toml" >/dev/null || fail 'system root policy default'
+grep -Fx 'sudo_history = "root_and_user"' "$TMP/system-root/etc/bedit/config.toml" >/dev/null || fail 'system dual policy default'
 [ "$(stat -c %a "$TMP/system-root/usr/local/libexec/bedit")" = 755 ] || fail 'system support permissions'
 [ ! -e "$TMP/system-root/usr/bin/bedit" ] || fail 'installer touched /usr/bin'
 
@@ -168,9 +168,9 @@ grep -Fx '# untouched' "$TMP/decline-home/.bashrc" >/dev/null || fail 'declined 
 mkdir -p "$TMP/config-root"; printf 'site_name = "lab"\nsudo_history = "root"\n' >"$TMP/config-root/config.toml"
 cp "$TMP/config-root/config.toml" "$TMP/config-before"
 DESTDIR="$TMP/config-system" BEDIT_CONFIG_DIR="$TMP/config-root" HOME="$TMP/config-home" PATH=/usr/bin:/bin \
-  "$ROOT/install_bedit.sh" --non-interactive --scope system --sudo-history user --from-build "$PAYLOAD" >/dev/null
+  "$ROOT/install_bedit.sh" --non-interactive --scope system --sudo-history root_and_user --from-build "$PAYLOAD" >/dev/null
 grep -Fx 'site_name = "lab"' "$TMP/config-root/config.toml" >/dev/null || fail 'config unrelated value lost'
-grep -Fx 'sudo_history = "user"' "$TMP/config-root/config.toml" >/dev/null || fail 'config policy update'
+grep -Fx 'sudo_history = "root_and_user"' "$TMP/config-root/config.toml" >/dev/null || fail 'config policy update'
 cmp "$TMP/config-before" "$TMP/config-root/config.toml.previous" >/dev/null || fail 'config backup'
 DESTDIR="$TMP/config-system" BEDIT_CONFIG_DIR="$TMP/config-root" HOME="$TMP/config-home" PATH=/usr/bin:/bin \
   "$ROOT/install_bedit.sh" --non-interactive --scope system --uninstall >/dev/null

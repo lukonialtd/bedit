@@ -10,11 +10,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct CreatedRevision {
     pub number: u64,
     pub backup_only_fallback: bool,
+    pub mirror_warning: Option<String>,
 }
 
 struct RevisionPayload<'a> {
     backup: &'a [u8],
     diff: Option<&'a [u8]>,
+}
+
+struct PreparedRevision<'a> {
+    full: &'a Path,
+    key: &'a str,
+    leaf: &'a str,
+    editor: &'a str,
+    epoch: u64,
+    payload: RevisionPayload<'a>,
 }
 
 pub fn write_tag(store: &Store, revision: &Revision, text: &str) -> io::Result<()> {
@@ -25,7 +35,7 @@ pub fn write_tag(store: &Store, revision: &Revision, text: &str) -> io::Result<(
         revision.number,
         't',
     );
-    atomic_write(store, &path, format!("{text}\n").as_bytes())
+    atomic_write(store.config(), &path, format!("{text}\n").as_bytes())
 }
 
 pub fn create_revision(
@@ -56,21 +66,43 @@ pub fn create_revision(
         Ok(_) => (represented, None, false),
         Err(_) => (represented, None, true),
     };
-    publish_revision(
-        store,
-        path,
-        &key,
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let prepared = PreparedRevision {
+        full: path,
+        key: &key,
         leaf,
-        number,
         editor,
-        RevisionPayload {
+        epoch,
+        payload: RevisionPayload {
             backup,
             diff: diff.as_deref(),
         },
-    )?;
+    };
+    publish_revision(store.config(), number, &prepared)?;
+    let mirror_warning = store.mirror_config().and_then(|mirror| {
+        let mirror_store = Store::new(mirror.clone());
+        let revisions = match mirror_store.revisions() {
+            Ok(revisions) => revisions,
+            Err(error) => return Some(format!("user history mirror failed: {error}")),
+        };
+        let mirror_number = revisions
+            .into_iter()
+            .filter(|revision| revision.key == key && revision.leaf == leaf)
+            .map(|revision| revision.number)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        publish_revision(mirror, mirror_number, &prepared)
+            .err()
+            .map(|error| format!("user history mirror failed: {error}"))
+    });
     Ok(CreatedRevision {
         number,
         backup_only_fallback: fallback,
+        mirror_warning,
     })
 }
 
@@ -106,9 +138,11 @@ pub fn restore_revision(
         .last()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "revision not found"))?;
     let represented = store.render(latest)?;
-    if represented != live {
-        create_revision(store, path, "sync", &represented, &live)?;
-    }
+    let sync_warning = if represented != live {
+        create_revision(store, path, "sync", &represented, &live)?.mirror_warning
+    } else {
+        None
+    };
     let target = if rendered {
         store.render(revision)?
     } else {
@@ -116,7 +150,14 @@ pub fn restore_revision(
     };
     replace_live(path, &target)?;
     match create_revision(store, path, editor, &live, &target) {
-        Ok(created) => Ok(created),
+        Ok(mut created) => {
+            created.mirror_warning = match (sync_warning, created.mirror_warning) {
+                (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+                (Some(warning), None) | (None, Some(warning)) => Some(warning),
+                (None, None) => None,
+            };
+            Ok(created)
+        }
         Err(error) => {
             let _ = replace_live(path, &live);
             Err(error)
@@ -125,22 +166,25 @@ pub fn restore_revision(
 }
 
 fn publish_revision(
-    store: &Store,
-    full: &Path,
-    key: &str,
-    leaf: &str,
+    config: &crate::config::Config,
     number: u64,
-    editor: &str,
-    payload: RevisionPayload<'_>,
+    prepared: &PreparedRevision<'_>,
 ) -> io::Result<()> {
-    let config = store.config();
+    let PreparedRevision {
+        full,
+        key,
+        leaf,
+        editor,
+        epoch,
+        payload,
+    } = prepared;
     for directory in [&config.access, &config.backups, &config.edits, &config.dirs] {
         config.create_dir_all(directory)?;
     }
     let branch = config.dirs.join(key);
     config.create_dir_all(&branch)?;
     atomic_write(
-        store,
+        config,
         &branch.join(".branch"),
         format!("{}\n", full.parent().unwrap().display()).as_bytes(),
     )?;
@@ -150,33 +194,33 @@ fn publish_revision(
     let access_path = record_path(&config.access, key, leaf, number, 'a');
     let mut created = Vec::<PathBuf>::new();
     let result = (|| {
-        atomic_write(store, &backup_path, payload.backup)?;
+        atomic_write(config, &backup_path, payload.backup)?;
         created.push(backup_path.clone());
         if let Some(bytes) = payload.diff {
-            atomic_write(store, &diff_path, bytes)?;
+            atomic_write(config, &diff_path, bytes)?;
             created.push(diff_path.clone());
         }
-        let epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let stamp = timestamp(epoch);
+        let stamp = timestamp(*epoch);
         atomic_write(
-            store,
+            config,
             &access_path,
             format!("{epoch}\t{stamp}\t{}\t{editor}\n", full.display()).as_bytes(),
         )?;
         created.push(access_path.clone());
         if config.actor != config.history_owner {
             let actor_path = record_path(&config.actors, key, leaf, number, 'u');
-            atomic_write(store, &actor_path, format!("{}\n", config.actor).as_bytes())?;
+            atomic_write(
+                config,
+                &actor_path,
+                format!("{}\n", config.actor).as_bytes(),
+            )?;
             created.push(actor_path);
         }
-        link(store, &branch, leaf, number, 'b', &backup_path)?;
+        link(config, &branch, leaf, number, 'b', &backup_path)?;
         if payload.diff.is_some() {
-            link(store, &branch, leaf, number, 'd', &diff_path)?;
+            link(config, &branch, leaf, number, 'd', &diff_path)?;
         }
-        link(store, &branch, leaf, number, 'a', &access_path)?;
+        link(config, &branch, leaf, number, 'a', &access_path)?;
         Ok(())
     })();
     if result.is_err() {
@@ -193,7 +237,7 @@ fn publish_revision(
 }
 
 fn link(
-    store: &Store,
+    config: &crate::config::Config,
     branch: &Path,
     leaf: &str,
     number: u64,
@@ -203,7 +247,7 @@ fn link(
     let path = branch.join(format!("{leaf}::_::{number}::_::{kind}"));
     let _ = fs::remove_file(&path);
     symlink(target, &path)?;
-    store.config().own_symlink(&path)
+    config.own_symlink(&path)
 }
 
 fn generate_diff(
@@ -250,12 +294,12 @@ fn generate_diff(
     }
 }
 
-fn atomic_write(store: &Store, path: &Path, data: &[u8]) -> io::Result<()> {
+fn atomic_write(config: &crate::config::Config, path: &Path, data: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
-    store.config().create_dir_all(parent)?;
+    config.create_dir_all(parent)?;
     let staged = parent.join(format!(".bedit-write-{}-{}", std::process::id(), nonce()));
     let result = fs::write(&staged, data)
-        .and_then(|_| store.config().own(&staged))
+        .and_then(|_| config.own(&staged))
         .and_then(|_| fs::rename(&staged, path));
     let _ = fs::remove_file(staged);
     result?;
@@ -324,6 +368,186 @@ mod tests {
                 4
             );
         }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn canonical_revision_is_preserved_and_equivalently_mirrored() {
+        let base = std::env::temp_dir().join(format!("bedit-dual-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/privileged.conf");
+        let mut root = Config::load(base.join("root-store"), &base.join("missing"), &base).unwrap();
+        root.history_owner = "root".into();
+        root.actor = "faf".into();
+        fs::create_dir_all(&root.root).unwrap();
+        let mut user = Config::load(base.join("faf-store"), &base.join("missing"), &base).unwrap();
+        user.history_owner = "faf".into();
+        user.actor = "faf".into();
+        fs::create_dir_all(&user.root).unwrap();
+        create_revision(
+            &Store::new(user.clone()),
+            &path,
+            "vi",
+            b"older\n",
+            b"before\n",
+        )
+        .unwrap();
+        let store = Store::with_mirror(root, user);
+
+        let made = create_revision(&store, &path, "vi", b"before\n", b"after\n").unwrap();
+        assert!(made.mirror_warning.is_none());
+        let root_revision = store.revisions().unwrap().pop().unwrap();
+        let user_revision = Store::new(store.mirror_config().unwrap().clone())
+            .revisions()
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(root_revision.actor, "faf");
+        assert_eq!(user_revision.actor, "faf");
+        assert_eq!(root_revision.number, 1);
+        assert_eq!(user_revision.number, 2);
+        assert_eq!(root_revision.access.epoch, user_revision.access.epoch);
+        assert_eq!(store.render(&root_revision).unwrap(), b"after\n");
+        assert_eq!(
+            Store::new(store.mirror_config().unwrap().clone())
+                .render(&user_revision)
+                .unwrap(),
+            b"after\n"
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn mirror_failure_keeps_canonical_revision_and_reports_partial_success() {
+        let base = std::env::temp_dir().join(format!("bedit-mirror-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/privileged.conf");
+        let mut root = Config::load(base.join("root-store"), &base.join("missing"), &base).unwrap();
+        root.history_owner = "root".into();
+        root.actor = "faf".into();
+        let mut user = Config::load(base.join("blocked"), &base.join("missing"), &base).unwrap();
+        user.history_owner = "faf".into();
+        user.actor = "faf".into();
+        fs::write(&user.root, "not a directory").unwrap();
+        let store = Store::with_mirror(root, user);
+
+        let made = create_revision(&store, &path, "vi", b"before\n", b"after\n").unwrap();
+        assert!(made.mirror_warning.unwrap().contains("mirror failed"));
+        assert_eq!(store.revisions().unwrap().len(), 1);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn canonical_failure_never_publishes_user_only_revision() {
+        let base = std::env::temp_dir().join(format!("bedit-root-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/privileged.conf");
+        let root = Config::load(base.join("blocked"), &base.join("missing"), &base).unwrap();
+        fs::write(&root.root, "not a directory").unwrap();
+        let user = Config::load(base.join("user-store"), &base.join("missing"), &base).unwrap();
+        let user_store = Store::new(user.clone());
+        let store = Store::with_mirror(root, user);
+
+        assert!(create_revision(&store, &path, "vi", b"before\n", b"after\n").is_err());
+        assert!(user_store.revisions().unwrap().is_empty());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn two_sudo_users_share_root_history_without_personal_leakage() {
+        let base = std::env::temp_dir().join(format!("bedit-two-users-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/privileged.conf");
+        let root_path = base.join("root-store");
+        for (actor, personal, before, after) in [
+            (
+                "bedit",
+                "bedit-store",
+                b"one\n".as_slice(),
+                b"two\n".as_slice(),
+            ),
+            (
+                "faf",
+                "faf-store",
+                b"two\n".as_slice(),
+                b"three\n".as_slice(),
+            ),
+        ] {
+            let mut root = Config::load(root_path.clone(), &base.join("missing"), &base).unwrap();
+            root.history_owner = "root".into();
+            root.actor = actor.into();
+            let mut user = Config::load(base.join(personal), &base.join("missing"), &base).unwrap();
+            user.history_owner = actor.into();
+            user.actor = actor.into();
+            create_revision(&Store::with_mirror(root, user), &path, "vi", before, after).unwrap();
+        }
+        let root = Store::new(Config::load(root_path, &base.join("missing"), &base).unwrap());
+        let bedit = Store::new(
+            Config::load(base.join("bedit-store"), &base.join("missing"), &base).unwrap(),
+        );
+        let mut faf_config =
+            Config::load(base.join("faf-store"), &base.join("missing"), &base).unwrap();
+        faf_config.history_owner = "faf".into();
+        let faf = Store::new(faf_config);
+        assert_eq!(
+            root.revisions()
+                .unwrap()
+                .iter()
+                .map(|r| r.actor.as_str())
+                .collect::<Vec<_>>(),
+            ["bedit", "faf"]
+        );
+        assert_eq!(
+            bedit
+                .revisions()
+                .unwrap()
+                .iter()
+                .map(|r| r.actor.as_str())
+                .collect::<Vec<_>>(),
+            ["bedit"]
+        );
+        assert_eq!(
+            faf.revisions()
+                .unwrap()
+                .iter()
+                .map(|r| r.actor.as_str())
+                .collect::<Vec<_>>(),
+            ["faf"]
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn sudo_restore_mutates_live_once_and_publishes_to_both_targets() {
+        let base = std::env::temp_dir().join(format!("bedit-dual-restore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/privileged.conf");
+        fs::write(&path, "after\n").unwrap();
+        let mut root = Config::load(base.join("root-store"), &base.join("missing"), &base).unwrap();
+        root.history_owner = "root".into();
+        root.actor = "faf".into();
+        fs::create_dir_all(&root.root).unwrap();
+        let mut user = Config::load(base.join("faf-store"), &base.join("missing"), &base).unwrap();
+        user.history_owner = "faf".into();
+        user.actor = "faf".into();
+        let store = Store::with_mirror(root, user);
+        create_revision(&store, &path, "vi", b"before\n", b"after\n").unwrap();
+        let revision = store.revisions().unwrap().pop().unwrap();
+        restore_revision(&store, &revision, false, "restore-backup").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"before\n");
+        assert_eq!(store.revisions().unwrap().len(), 2);
+        assert_eq!(
+            Store::new(store.mirror_config().unwrap().clone())
+                .revisions()
+                .unwrap()
+                .len(),
+            2
+        );
         fs::remove_dir_all(base).unwrap();
     }
 }

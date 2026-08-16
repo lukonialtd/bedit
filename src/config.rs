@@ -25,26 +25,20 @@ pub struct Config {
 
 impl Config {
     pub fn from_environment() -> io::Result<Self> {
+        Ok(Self::targets_from_environment()?.0)
+    }
+
+    pub fn targets_from_environment() -> io::Result<(Self, Option<Self>)> {
         let (identity, policy) = runtime_identity(&system_config_path())?;
         let inherited_home = env::var_os("HOME").map(PathBuf::from);
-        let home = repository_home(&identity, inherited_home.as_deref());
         let allow_sudo_test_override = cfg!(debug_assertions)
             && env::var_os("BEDIT_TESTING").as_deref() == Some(std::ffi::OsStr::new("1"));
-        let root = repository_root(
+        targets_with_identity(
             &identity,
-            &home,
+            policy,
+            inherited_home.as_deref(),
             env::var_os("BEDIT_HOME").as_deref(),
             allow_sudo_test_override,
-        );
-        let ownership = (identity.sudo && policy == SudoHistoryPolicy::User)
-            .then_some((identity.history_owner.uid, identity.history_owner.gid));
-        Self::load_with_identity(
-            root,
-            &home.join(".bedit"),
-            &home,
-            identity.actor,
-            identity.history_owner.name,
-            ownership,
         )
     }
 
@@ -166,6 +160,39 @@ impl Config {
     }
 }
 
+fn targets_with_identity(
+    identity: &RuntimeIdentity,
+    policy: SudoHistoryPolicy,
+    inherited_home: Option<&Path>,
+    override_root: Option<&std::ffi::OsStr>,
+    allow_sudo_test_override: bool,
+) -> io::Result<(Config, Option<Config>)> {
+    let home = repository_home(identity, inherited_home);
+    let root = repository_root(identity, &home, override_root, allow_sudo_test_override);
+    let canonical = Config::load_with_identity(
+        root,
+        &home.join(".bedit"),
+        &home,
+        identity.actor.clone(),
+        identity.history_owner.name.clone(),
+        None,
+    )?;
+    let mirror = if identity.sudo && policy == SudoHistoryPolicy::RootAndUser {
+        let invoker = identity.invoker.as_ref().expect("validated sudo invoker");
+        Some(Config::load_with_identity(
+            invoker.home.join("bedit"),
+            &invoker.home.join(".bedit"),
+            &invoker.home,
+            identity.actor.clone(),
+            invoker.name.clone(),
+            Some((invoker.uid, invoker.gid)),
+        )?)
+    } else {
+        None
+    };
+    Ok((canonical, mirror))
+}
+
 fn repository_home(identity: &RuntimeIdentity, inherited_home: Option<&Path>) -> PathBuf {
     if identity.sudo || identity.effective.uid == 0 {
         identity.history_owner.home.clone()
@@ -240,6 +267,7 @@ mod tests {
         let sudo_user_policy = RuntimeIdentity {
             effective: root.clone(),
             history_owner: luke,
+            invoker: None,
             actor: "luke".into(),
             sudo: true,
         };
@@ -259,6 +287,7 @@ mod tests {
         let direct_root = RuntimeIdentity {
             effective: root.clone(),
             history_owner: root,
+            invoker: None,
             actor: "root".into(),
             sudo: false,
         };
@@ -266,5 +295,87 @@ mod tests {
             repository_home(&direct_root, Some(Path::new("/misleading/home"))),
             PathBuf::from("/root-real")
         );
+        let (root_target, mirror) = targets_with_identity(
+            &direct_root,
+            SudoHistoryPolicy::RootAndUser,
+            Some(Path::new("/misleading/home")),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(root_target.root, PathBuf::from("/root-real/bedit"));
+        assert_eq!(root_target.actor, "root");
+        assert!(mirror.is_none());
+
+        let ordinary = RuntimeIdentity {
+            effective: Account {
+                name: "luke".into(),
+                uid: 1001,
+                gid: 1001,
+                home: "/srv/luke".into(),
+            },
+            history_owner: Account {
+                name: "luke".into(),
+                uid: 1001,
+                gid: 1001,
+                home: "/srv/luke".into(),
+            },
+            invoker: None,
+            actor: "luke".into(),
+            sudo: false,
+        };
+        let (user_target, mirror) = targets_with_identity(
+            &ordinary,
+            SudoHistoryPolicy::RootAndUser,
+            Some(Path::new("/session/home")),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(user_target.root, PathBuf::from("/session/home/bedit"));
+        assert_eq!(user_target.actor, "luke");
+        assert!(mirror.is_none());
+    }
+
+    #[test]
+    fn sudo_targets_are_root_canonical_and_optional_owned_user_mirror() {
+        let root = Account {
+            name: "root".into(),
+            uid: 0,
+            gid: 0,
+            home: "/root-real".into(),
+        };
+        let faf = Account {
+            name: "faf".into(),
+            uid: 1002,
+            gid: 1002,
+            home: "/srv/faf".into(),
+        };
+        let identity = RuntimeIdentity {
+            effective: root.clone(),
+            history_owner: root,
+            invoker: Some(faf),
+            actor: "faf".into(),
+            sudo: true,
+        };
+        let (canonical, mirror) = targets_with_identity(
+            &identity,
+            SudoHistoryPolicy::RootAndUser,
+            Some(Path::new("/spoofed/home")),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(canonical.root, PathBuf::from("/root-real/bedit"));
+        assert_eq!(canonical.actor, "faf");
+        let mirror = mirror.unwrap();
+        assert_eq!(mirror.root, PathBuf::from("/srv/faf/bedit"));
+        assert_eq!(mirror.ownership, Some((1002, 1002)));
+        assert_eq!(mirror.actor, "faf");
+
+        let (_, mirror) =
+            targets_with_identity(&identity, SudoHistoryPolicy::RootOnly, None, None, false)
+                .unwrap();
+        assert!(mirror.is_none());
     }
 }

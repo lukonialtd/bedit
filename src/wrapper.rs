@@ -1,3 +1,4 @@
+#[cfg(test)]
 use crate::config::Config;
 use crate::mutation;
 use crate::store::Store;
@@ -43,6 +44,7 @@ struct Track {
 #[derive(Default)]
 struct SessionResults {
     files: BTreeMap<PathBuf, FileSessionResult>,
+    mirror_warnings: Vec<String>,
 }
 
 struct FileSessionResult {
@@ -54,7 +56,14 @@ struct FileSessionResult {
 }
 
 impl SessionResults {
-    fn captured(&mut self, track: &Track, revision: u64, diff: String, fallback: bool) {
+    fn captured(
+        &mut self,
+        track: &Track,
+        revision: u64,
+        diff: String,
+        fallback: bool,
+        mirror_warning: Option<String>,
+    ) {
         let result = self
             .files
             .entry(track.path.clone())
@@ -70,6 +79,10 @@ impl SessionResults {
         result.last_diff = diff;
         if fallback {
             result.fallback_revisions.push(revision);
+        }
+        if let Some(warning) = mirror_warning {
+            self.mirror_warnings
+                .push(format!("{}: {warning}", track.leaf));
         }
     }
     fn render(&self) {
@@ -105,6 +118,9 @@ impl SessionResults {
                     println!();
                 }
             }
+        }
+        for warning in &self.mirror_warnings {
+            eprintln!("bedit: warning: {warning}");
         }
     }
 }
@@ -269,7 +285,8 @@ pub fn main(spec: WrapperSpec, args: Vec<String>) -> i32 {
 }
 
 fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
-    let config = Config::from_environment()?;
+    let store = Store::from_environment()?;
+    let config = store.config();
     for path in [
         &config.access,
         &config.backups,
@@ -279,7 +296,6 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     ] {
         config.create_dir_all(path)?;
     }
-    let store = Store::new(config);
     let editor = env::var("BEDIT_EDITOR")
         .or_else(|_| env::var("EDITOR"))
         .unwrap_or_else(|_| spec.editor.to_owned());
@@ -454,7 +470,13 @@ fn poll_track(
         let diff = diff_tail(store, track, &current);
         let created =
             mutation::create_revision(store, &track.path, editor, &track.baseline, &current)?;
-        results.captured(track, created.number, diff, created.backup_only_fallback);
+        results.captured(
+            track,
+            created.number,
+            diff,
+            created.backup_only_fallback,
+            created.mirror_warning,
+        );
         track.baseline = current;
     }
     Ok(())
@@ -1420,5 +1442,86 @@ mod tests {
         assert!(platform_discovery(DiscoveryProfile::Vim).is_some());
         assert!(platform_discovery(DiscoveryProfile::Nano).is_some());
         assert!(platform_discovery(DiscoveryProfile::Emacs).is_some());
+    }
+
+    #[test]
+    fn session_saves_and_dynamically_added_tracks_share_dual_targets() {
+        let base = env::temp_dir().join(format!("bedit-dual-session-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let first = base.join("work/a.txt");
+        let second = base.join("work/b.txt");
+        fs::write(&first, "one\n").unwrap();
+        fs::write(&second, "alpha\n").unwrap();
+        let mut root = Config::load(base.join("root-store"), &base.join("missing"), &base).unwrap();
+        root.history_owner = "root".into();
+        root.actor = "faf".into();
+        let mut user = Config::load(base.join("faf-store"), &base.join("missing"), &base).unwrap();
+        user.history_owner = "faf".into();
+        user.actor = "faf".into();
+        let store = Store::with_mirror(root, user);
+        let mut first_track = Track {
+            path: first.clone(),
+            leaf: "a.txt".into(),
+            baseline: b"one\n".to_vec(),
+            observed: Some(b"one\n".to_vec()),
+        };
+        let mut second_track = Track {
+            path: second.clone(),
+            leaf: "b.txt".into(),
+            baseline: b"alpha\n".to_vec(),
+            observed: Some(b"alpha\n".to_vec()),
+        };
+        let mut results = SessionResults::default();
+        fs::write(&first, "two\n").unwrap();
+        poll_track(
+            &store,
+            &mut first_track,
+            "vi",
+            true,
+            Duration::ZERO,
+            &mut results,
+        )
+        .unwrap();
+        fs::write(&first, "three\n").unwrap();
+        poll_track(
+            &store,
+            &mut first_track,
+            "vi",
+            true,
+            Duration::ZERO,
+            &mut results,
+        )
+        .unwrap();
+        fs::write(&second, "beta\n").unwrap();
+        poll_track(
+            &store,
+            &mut second_track,
+            "vi",
+            true,
+            Duration::ZERO,
+            &mut results,
+        )
+        .unwrap();
+        let root_revisions = store.revisions().unwrap();
+        let mirror_revisions = Store::new(store.mirror_config().unwrap().clone())
+            .revisions()
+            .unwrap();
+        assert_eq!(root_revisions.len(), 3);
+        assert_eq!(mirror_revisions.len(), 3);
+        assert_eq!(
+            root_revisions.iter().filter(|r| r.leaf == "a.txt").count(),
+            2
+        );
+        assert_eq!(
+            mirror_revisions
+                .iter()
+                .filter(|r| r.leaf == "a.txt")
+                .count(),
+            2
+        );
+        assert!(root_revisions.iter().all(|r| r.actor == "faf"));
+        assert!(mirror_revisions.iter().all(|r| r.actor == "faf"));
+        fs::remove_dir_all(base).unwrap();
     }
 }

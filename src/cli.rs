@@ -1,4 +1,3 @@
-use crate::config::Config;
 use crate::mutation;
 use crate::store::{Revision, Store};
 use std::collections::BTreeMap;
@@ -74,10 +73,11 @@ impl Output {
 pub fn main(mut args: Vec<String>) -> i32 {
     args.retain(|arg| arg != "--");
     let out = Output::new();
-    let config = match Config::from_environment() {
+    let store = match Store::from_environment() {
         Ok(v) => v,
         Err(e) => return raw_error(&e.to_string(), 255),
     };
+    let config = store.config();
     for path in [
         &config.access,
         &config.backups,
@@ -89,7 +89,6 @@ pub fn main(mut args: Vec<String>) -> i32 {
             return raw_error(&error.to_string(), 255);
         }
     }
-    let store = Store::new(config);
     let Some(flag) = args.first().map(String::as_str) else {
         eprint!("{USAGE}");
         return 2;
@@ -277,7 +276,7 @@ fn restore(store: &Store, flag: &str, args: &[String]) -> Result<(), CliError> {
         };
         let created = mutation::restore_revision(store, revision, want_diff, editor)
             .map_err(|_| CliError::raw("restore failed\n", 255))?;
-        warn_fallback(&path, created.number, created.backup_only_fallback);
+        warn_created(&path, &created);
         println!(
             "restored {} from rev {} as new rev {}",
             path.display(),
@@ -295,7 +294,7 @@ fn restore(store: &Store, flag: &str, args: &[String]) -> Result<(), CliError> {
     mutation::replace_live(&path, &target).map_err(|_| CliError::raw("restore failed\n", 255))?;
     let editor = "restore-diff";
     let created = publish_replaced_state(store, &path, editor, &live, &target)?;
-    warn_fallback(&path, created.number, created.backup_only_fallback);
+    warn_created(&path, &created);
     println!(
         "restored {} from rev {} as new rev {}",
         path.display(),
@@ -360,7 +359,7 @@ fn goto(store: &Store, args: &[String]) -> Result<(), CliError> {
         .ok_or_else(|| CliError::raw("Tag not found\n", 255))?;
     let created = mutation::restore_revision(store, revision, true, "goto")
         .map_err(|_| CliError::raw("cannot write target\n", 255))?;
-    warn_fallback(&path, created.number, created.backup_only_fallback);
+    warn_created(&path, &created);
     println!(
         "bedit: restored {} from tag '{}' (rev {}) as new rev {}",
         path.display(),
@@ -389,7 +388,7 @@ fn preserve_if_needed(
     }
     let created = mutation::create_revision(store, path, "sync", &represented, live)
         .map_err(|e| CliError::raw(format!("cannot preserve live file: {e}\n"), 255))?;
-    warn_fallback(path, created.number, created.backup_only_fallback);
+    warn_created(path, &created);
     Ok(())
 }
 
@@ -422,6 +421,13 @@ fn warn_fallback(path: &Path, number: u64, fallback: bool) {
             path.display(),
             number
         );
+    }
+}
+
+fn warn_created(path: &Path, created: &mutation::CreatedRevision) {
+    warn_fallback(path, created.number, created.backup_only_fallback);
+    if let Some(warning) = &created.mirror_warning {
+        eprintln!("bedit: warning: {}: {warning}", path.display());
     }
 }
 

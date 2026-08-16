@@ -9,8 +9,8 @@ use std::ptr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SudoHistoryPolicy {
-    Root,
-    User,
+    RootAndUser,
+    RootOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +32,7 @@ pub struct ExecutionContext {
 pub struct RuntimeIdentity {
     pub effective: Account,
     pub history_owner: Account,
+    pub invoker: Option<Account>,
     pub actor: String,
     pub sudo: bool,
 }
@@ -43,7 +44,7 @@ pub trait AccountLookup {
 
 pub fn resolve_identity(
     context: &ExecutionContext,
-    policy: SudoHistoryPolicy,
+    _policy: SudoHistoryPolicy,
     accounts: &impl AccountLookup,
 ) -> io::Result<RuntimeIdentity> {
     let effective = accounts.by_uid(context.effective_uid)?;
@@ -58,19 +59,17 @@ pub fn resolve_identity(
     } else {
         None
     };
-    let (history_owner, actor, sudo) = match sudo_actor {
+    let (history_owner, invoker, actor, sudo) = match sudo_actor {
         Some(invoker) => {
-            let owner = match policy {
-                SudoHistoryPolicy::Root => effective.clone(),
-                SudoHistoryPolicy::User => invoker.clone(),
-            };
-            (owner, invoker.name, true)
+            let actor = invoker.name.clone();
+            (effective.clone(), Some(invoker), actor, true)
         }
-        None => (effective.clone(), effective.name.clone(), false),
+        None => (effective.clone(), None, effective.name.clone(), false),
     };
     Ok(RuntimeIdentity {
         effective,
         history_owner,
+        invoker,
         actor,
         sudo,
     })
@@ -96,12 +95,17 @@ pub fn parse_sudo_history_config(contents: &str) -> io::Result<SudoHistoryPolicy
             return Err(invalid_policy(index + 1, "duplicate sudo_history setting"));
         }
         found = Some(match value.trim() {
-            "\"root\"" => SudoHistoryPolicy::Root,
-            "\"user\"" => SudoHistoryPolicy::User,
-            _ => return Err(invalid_policy(index + 1, "expected \"root\" or \"user\"")),
+            "\"root_and_user\"" | "\"user\"" => SudoHistoryPolicy::RootAndUser,
+            "\"root_only\"" | "\"root\"" => SudoHistoryPolicy::RootOnly,
+            _ => {
+                return Err(invalid_policy(
+                    index + 1,
+                    "expected \"root_and_user\" or \"root_only\"",
+                ))
+            }
         });
     }
-    Ok(found.unwrap_or(SudoHistoryPolicy::Root))
+    Ok(found.unwrap_or(SudoHistoryPolicy::RootAndUser))
 }
 
 fn invalid_policy(line: usize, detail: &str) -> io::Error {
@@ -177,7 +181,7 @@ fn lookup(uid: u32, name: Option<&str>) -> io::Result<Account> {
 pub fn runtime_identity(config_path: &Path) -> io::Result<(RuntimeIdentity, SudoHistoryPolicy)> {
     let policy = match fs::read_to_string(config_path) {
         Ok(contents) => parse_sudo_history_config(&contents)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => SudoHistoryPolicy::Root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => SudoHistoryPolicy::RootAndUser,
         Err(error) => {
             return Err(io::Error::new(
                 error.kind(),
@@ -254,17 +258,17 @@ mod tests {
                 sudo_user: None,
                 sudo_uid: None,
             },
-            SudoHistoryPolicy::Root,
+            SudoHistoryPolicy::RootAndUser,
             &fixture(),
         )
         .unwrap();
         assert_eq!(
             (
-                got.history_owner.name.as_str(),
+                got.invoker.as_ref().map(|account| account.name.as_str()),
                 got.actor.as_str(),
                 got.sudo
             ),
-            ("luke", "luke", false)
+            (None, "luke", false)
         );
     }
     #[test]
@@ -275,17 +279,17 @@ mod tests {
                 sudo_user: Some("luke".into()),
                 sudo_uid: None,
             },
-            SudoHistoryPolicy::User,
+            SudoHistoryPolicy::RootAndUser,
             &fixture(),
         )
         .unwrap();
         assert_eq!(
             (
-                got.history_owner.name.as_str(),
+                got.invoker.as_ref().map(|account| account.name.as_str()),
                 got.actor.as_str(),
                 got.sudo
             ),
-            ("root", "root", false)
+            (None, "root", false)
         );
     }
     #[test]
@@ -296,17 +300,17 @@ mod tests {
                 sudo_user: Some("luke".into()),
                 sudo_uid: Some("1002".into()),
             },
-            SudoHistoryPolicy::User,
+            SudoHistoryPolicy::RootAndUser,
             &fixture(),
         )
         .unwrap();
         assert_eq!(
             (
-                got.history_owner.name.as_str(),
+                got.invoker.as_ref().map(|account| account.name.as_str()),
                 got.actor.as_str(),
                 got.sudo
             ),
-            ("root", "root", false)
+            (None, "root", false)
         );
     }
     #[test]
@@ -317,47 +321,58 @@ mod tests {
                 sudo_user: Some("luke".into()),
                 sudo_uid: Some("1001".into()),
             },
-            SudoHistoryPolicy::Root,
+            SudoHistoryPolicy::RootAndUser,
             &fixture(),
         )
         .unwrap();
         assert_eq!(
             (
-                got.history_owner.name.as_str(),
+                got.invoker.as_ref().map(|account| account.name.as_str()),
                 got.actor.as_str(),
                 got.sudo
             ),
-            ("root", "luke", true)
+            (Some("luke"), "luke", true)
         );
     }
     #[test]
-    fn sudo_user_policy_uses_account_database_home() {
+    fn sudo_root_only_still_retains_validated_invoker() {
         let got = resolve_identity(
             &ExecutionContext {
                 effective_uid: 0,
                 sudo_user: Some("luke".into()),
                 sudo_uid: Some("1001".into()),
             },
-            SudoHistoryPolicy::User,
+            SudoHistoryPolicy::RootOnly,
             &fixture(),
         )
         .unwrap();
-        assert_eq!(got.history_owner.home, PathBuf::from("/srv/unusual/luke"));
+        assert_eq!(
+            got.invoker.as_ref().unwrap().home,
+            PathBuf::from("/srv/unusual/luke")
+        );
         assert_eq!((got.actor.as_str(), got.sudo), ("luke", true));
     }
     #[test]
     fn parses_default_and_both_policy_values() {
         assert_eq!(
             parse_sudo_history_config("").unwrap(),
-            SudoHistoryPolicy::Root
+            SudoHistoryPolicy::RootAndUser
         );
         assert_eq!(
             parse_sudo_history_config("# policy\nsudo_history = \"root\"\n").unwrap(),
-            SudoHistoryPolicy::Root
+            SudoHistoryPolicy::RootOnly
         );
         assert_eq!(
             parse_sudo_history_config("other = \"kept\"\nsudo_history = \"user\"\n").unwrap(),
-            SudoHistoryPolicy::User
+            SudoHistoryPolicy::RootAndUser
+        );
+        assert_eq!(
+            parse_sudo_history_config("sudo_history = \"root_only\"\n").unwrap(),
+            SudoHistoryPolicy::RootOnly
+        );
+        assert_eq!(
+            parse_sudo_history_config("sudo_history = \"root_and_user\"\n").unwrap(),
+            SudoHistoryPolicy::RootAndUser
         );
     }
     #[test]

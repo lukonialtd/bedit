@@ -1,3 +1,4 @@
+#[cfg(test)]
 use crate::config::Config;
 use crate::mutation;
 use crate::store::{Revision, Store};
@@ -533,7 +534,13 @@ impl App {
                 "restore-backup"
             };
             let made = mutation::restore_revision(store, &r, self.restore_rendered, label)?;
-            self.status = format!("Restored revision {} as revision {}", r.number, made.number);
+            self.status = match &made.mirror_warning {
+                Some(warning) => format!(
+                    "Restored revision {} as revision {}; warning: {warning}",
+                    r.number, made.number
+                ),
+                None => format!("Restored revision {} as revision {}", r.number, made.number),
+            };
             self.mode = Mode::Main;
             self.refresh(store)?;
             self.revision_index = self
@@ -925,17 +932,17 @@ fn run() -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("interactive terminal required"));
     }
-    let config = Config::from_environment()?;
-    for p in [
+    let store = Store::from_environment()?;
+    let config = store.config();
+    for path in [
         &config.access,
         &config.backups,
         &config.edits,
         &config.dirs,
         &config.tags,
     ] {
-        config.create_dir_all(p)?;
+        config.create_dir_all(path)?;
     }
-    let store = Store::new(config);
     let mut app = App::load(&store)?;
     let mut guard = TerminalGuard::enter()?;
     let backend = ratatui::backend::CrosstermBackend::new(io::stdout());

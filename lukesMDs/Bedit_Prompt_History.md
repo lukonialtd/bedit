@@ -247,3 +247,13 @@ migration. It is intentionally not a verbatim conversation transcript.
     Add regressions first, prove safe root/user/direct-root and spoof behavior at
     real two-user sudo boundaries, run all Rust/editor/installer gates, and commit
     the focused fix without pushing, tagging, releasing, or expanding features.
+
+36. Replace sudo-history routing with a root-canonical dual-publication policy:
+    default `root_and_user` publishes once-observed save events to root first and
+    then mirrors them into the validated invoker's owned personal repository;
+    `root_only` disables the mirror and user-only routing is removed. Preserve
+    root history on mirror failure, fail closed before mirroring on root failure,
+    migrate legacy `root`/`user` spellings, retain actor validation and repository
+    format, cover sessions/discovery/restores and real two-user transparent-editor
+    boundaries, update installer/docs, require a fresh release candidate, commit
+    the focused change, and do not push, tag, publish, or expand unrelated scope.
