@@ -1,9 +1,11 @@
 # Stage 8B Linux dynamic bvi discovery
 
 Stage 8B extends only the Linux Rust `bvi` wrapper. While Vim is alive, the
-existing editor-session loop periodically reads `/proc/<vim-pid>/fd`, resolves
-each descriptor, applies a conservative candidate filter, and adds accepted
-files to the existing save-watcher target collection. The child PID used for
+existing editor-session loop periodically reads `/proc/<vim-pid>/fd`. Linux also
+retains inotify open/create/move events in the working and tracked-file
+directories so a small file whose descriptor closes between samples can still
+be baselined before an ordinary human edit. Both sources use the same canonical
+candidate filter and save-watcher target collection. The child PID used for
 signal forwarding is the same PID used for discovery; there is no second worker
 or PID lifecycle.
 
@@ -33,6 +35,6 @@ are ignored and retried on the next cadence; they never stop explicit tracking
 and produce no warning flood.
 
 This stage adds no discovery to bed, Nano, Pico, or Emacs; no macOS/lsof path; no
-TUI; and no repository-format change. FD observation is necessarily best effort:
-files opened and closed entirely between scans may be missed, with human-paced
-editing as the supported target.
+TUI; and no repository-format change. Observation remains bounded and best
+effort outside watched directories. It is non-recursive, session-scoped, and
+targets human-paced editing; it does not monitor the entire filesystem.

@@ -274,3 +274,13 @@ migration. It is intentionally not a verbatim conversation transcript.
     defer unproven GUI/client support, add TDD and real boundaries, update docs,
     commit the focused change, and do not push, tag, release, change repository
     format, or begin VS Code work. A fresh release candidate is required later.
+
+39. Stop release and VS Code work to fix the manually observed transparent-Vim
+    dynamic-discovery regression. Prove installed payload freshness first, then
+    reproduce current named and isolated transparent paths; make small `:e`
+    files reliably discoverable without treating `:r` as an independent edit,
+    preserve multi-save/new/symlink/filter/final-flush and sudo semantics, store
+    meaningful alias editor identities instead of executable path fragments,
+    run real editor and full quality gates, install through the production
+    installer only if privileges permit, commit the focused fix, and do not
+    push, tag, release, change format, or resume unrelated work.

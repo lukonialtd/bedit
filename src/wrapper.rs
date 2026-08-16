@@ -4,7 +4,11 @@ use crate::editor::{self, EditorFamily};
 use crate::mutation;
 use crate::store::Store;
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
 use std::env;
+#[cfg(target_os = "linux")]
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
@@ -154,6 +158,117 @@ trait OpenFileDiscovery {
 
 #[cfg(target_os = "linux")]
 struct ProcDiscovery;
+
+#[cfg(target_os = "linux")]
+struct DirectoryEventDiscovery {
+    fd: i32,
+    watches: HashMap<i32, PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+struct DirectoryEvent {
+    path: PathBuf,
+    created: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl DirectoryEventDiscovery {
+    fn new(tracks: &[Track]) -> io::Result<Self> {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut discovery = Self {
+            fd,
+            watches: HashMap::new(),
+        };
+        if let Ok(cwd) = env::current_dir() {
+            discovery.watch(&cwd);
+        }
+        for track in tracks {
+            if let Some(parent) = track.path.parent() {
+                discovery.watch(parent);
+            }
+        }
+        Ok(discovery)
+    }
+
+    fn watch(&mut self, directory: &Path) {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let directory = fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+        if self.watches.values().any(|watched| watched == &directory) {
+            return;
+        }
+        let Ok(path) = CString::new(directory.as_os_str().as_bytes()) else {
+            return;
+        };
+        let mask = libc::IN_OPEN | libc::IN_CREATE | libc::IN_MOVED_TO;
+        let wd = unsafe { libc::inotify_add_watch(self.fd, path.as_ptr(), mask) };
+        if wd >= 0 {
+            self.watches.insert(wd, directory);
+        }
+    }
+
+    fn drain(&self) -> io::Result<Vec<DirectoryEvent>> {
+        use std::ffi::CStr;
+        use std::os::unix::ffi::OsStrExt;
+        let mut result = Vec::new();
+        let mut buffer = [0_u8; 8192];
+        loop {
+            let count = unsafe { libc::read(self.fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+            if count < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    break;
+                }
+                return Err(error);
+            }
+            if count == 0 {
+                break;
+            }
+            let mut offset = 0;
+            while offset + std::mem::size_of::<libc::inotify_event>() <= count as usize {
+                let event = unsafe {
+                    std::ptr::read_unaligned(
+                        buffer.as_ptr().add(offset).cast::<libc::inotify_event>(),
+                    )
+                };
+                let size = std::mem::size_of::<libc::inotify_event>() + event.len as usize;
+                if offset + size > count as usize {
+                    break;
+                }
+                if event.len > 0 && event.mask & libc::IN_ISDIR == 0 {
+                    let name = unsafe {
+                        CStr::from_ptr(
+                            buffer
+                                .as_ptr()
+                                .add(offset + std::mem::size_of::<libc::inotify_event>())
+                                .cast(),
+                        )
+                    };
+                    if let Some(directory) = self.watches.get(&event.wd) {
+                        result.push(DirectoryEvent {
+                            path: directory.join(OsStr::from_bytes(name.to_bytes())),
+                            created: event.mask & (libc::IN_CREATE | libc::IN_MOVED_TO) != 0,
+                        });
+                    }
+                }
+                offset += size;
+            }
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DirectoryEventDiscovery {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.fd);
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 impl OpenFileDiscovery for ProcDiscovery {
@@ -322,6 +437,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
         }
     };
     let editor = editor_path.to_string_lossy().into_owned();
+    let editor_identity = transparent_alias.as_deref().unwrap_or(spec.editor);
     let mut tracks = collect_tracks(&store, &spec, &args)?;
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let terminal = TerminalState::capture(interactive);
@@ -352,6 +468,9 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
                 .flatten()
         });
     let discovery = discovery_profile.and_then(platform_discovery);
+    #[cfg(target_os = "linux")]
+    let mut event_discovery =
+        discovery_profile.and_then(|_| DirectoryEventDiscovery::new(&tracks).ok());
     let discovery_interval = discovery_profile.map(|_| discovery_interval());
     let session_interval = discovery_interval.map_or(interval, |value| value.min(interval));
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -362,6 +481,26 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
         .unwrap_or_else(Instant::now);
     let mut results = SessionResults::default();
     let status = 'session: loop {
+        #[cfg(target_os = "linux")]
+        if let (Some(profile), Some(events)) = (discovery_profile, event_discovery.as_mut()) {
+            if let Ok(found) = events.drain() {
+                for event in found {
+                    if let Some(path) = add_discovered_target(
+                        &store,
+                        profile,
+                        &home,
+                        &discovery_roots,
+                        &mut tracks,
+                        &event.path,
+                        event.created,
+                    ) {
+                        if let Some(parent) = path.parent() {
+                            events.watch(parent);
+                        }
+                    }
+                }
+            }
+        }
         if let (Some(profile), Some(discovery)) = (discovery_profile, discovery.as_deref()) {
             if discovery_interval.is_some_and(|value| last_discovery.elapsed() >= value) {
                 let _ = discover_tracks(
@@ -382,7 +521,14 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
             Err(error) => break Err(error),
         }
         for track in &mut tracks {
-            if let Err(error) = poll_track(&store, track, &editor, false, interval, &mut results) {
+            if let Err(error) = poll_track(
+                &store,
+                track,
+                editor_identity,
+                false,
+                interval,
+                &mut results,
+            ) {
                 break 'session Err(error);
             }
         }
@@ -402,7 +548,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     CHILD_PID.store(0, Ordering::SeqCst);
     terminal.restore();
     for track in &mut tracks {
-        poll_track(&store, track, &editor, true, interval, &mut results)?;
+        poll_track(&store, track, editor_identity, true, interval, &mut results)?;
     }
     if interactive {
         banner();
@@ -597,63 +743,65 @@ fn discover_tracks(
     runtime_roots: &[PathBuf],
     tracks: &mut Vec<Track>,
 ) -> io::Result<()> {
-    let mut tracked: Vec<_> = tracks
+    for target in discovery.discover_open_files(editor_pid)? {
+        let _ = add_discovered_target(store, profile, home, runtime_roots, tracks, &target, false);
+    }
+    Ok(())
+}
+
+fn add_discovered_target(
+    store: &Store,
+    profile: DiscoveryProfile,
+    home: &Path,
+    runtime_roots: &[PathBuf],
+    tracks: &mut Vec<Track>,
+    target: &Path,
+    created: bool,
+) -> Option<PathBuf> {
+    let tracked: Vec<_> = tracks
         .iter()
         .filter_map(|track| fs::canonicalize(&track.path).ok())
         .collect();
-    for target in discovery.discover_open_files(editor_pid)? {
-        let Ok(metadata) = fs::metadata(&target) else {
-            continue;
-        };
-        let Ok(path) = profiled_discovery_candidate(
-            store,
-            profile,
-            home,
-            runtime_roots,
-            &tracked,
-            &target,
-            &metadata,
-        ) else {
-            continue;
-        };
-        let Ok(baseline) = fs::read(&path) else {
-            continue;
-        };
-        let Some(leaf) = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .map(str::to_owned)
-        else {
-            continue;
-        };
-        tracked.push(path.clone());
-        let marker_path = path.clone();
-        tracks.push(Track {
-            path,
-            leaf,
-            observed: Some(baseline.clone()),
-            baseline,
-        });
-        let expected = env::var_os("BEDIT_DISCOVERY_EXPECT")
-            .map(PathBuf::from)
-            .map(|path| fs::canonicalize(&path).unwrap_or(path));
-        if expected
-            .as_ref()
-            .is_none_or(|expected| expected == &marker_path)
-        {
-            if let Some(marker) = env::var_os("BEDIT_DISCOVERY_MARKER") {
-                use std::io::Write;
-                if let Ok(mut file) = fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(marker)
-                {
-                    let _ = writeln!(file, "{}", marker_path.display());
-                }
+    let metadata = fs::metadata(target).ok()?;
+    let path = profiled_discovery_candidate(
+        store,
+        profile,
+        home,
+        runtime_roots,
+        &tracked,
+        target,
+        &metadata,
+    )
+    .ok()?;
+    let current = fs::read(&path).ok()?;
+    let baseline = if created { Vec::new() } else { current.clone() };
+    let leaf = path.file_name()?.to_str()?.to_owned();
+    tracks.push(Track {
+        path: path.clone(),
+        leaf,
+        observed: Some(baseline.clone()),
+        baseline,
+    });
+    mark_discovered(&path);
+    Some(path)
+}
+
+fn mark_discovered(path: &Path) {
+    let expected = env::var_os("BEDIT_DISCOVERY_EXPECT")
+        .map(PathBuf::from)
+        .map(|path| fs::canonicalize(&path).unwrap_or(path));
+    if expected.as_ref().is_none_or(|expected| expected == path) {
+        if let Some(marker) = env::var_os("BEDIT_DISCOVERY_MARKER") {
+            use std::io::Write;
+            if let Ok(mut file) = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(marker)
+            {
+                let _ = writeln!(file, "{}", path.display());
             }
         }
     }
-    Ok(())
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -1278,6 +1426,33 @@ mod tests {
         assert_eq!(discovery_profile("bpico"), None);
         assert_eq!(discovery_profile("bemacs"), Some(DiscoveryProfile::Emacs));
         assert_eq!(discovery_profile("bed"), None);
+    }
+
+    #[test]
+    fn every_spawned_alias_uses_its_family_discovery_profile() {
+        for alias in crate::editor::EDITOR_ALIASES.iter().filter(|alias| {
+            alias.supported && alias.strategy == crate::editor::ProcessStrategy::SpawnedEditor
+        }) {
+            let expected = match alias.family {
+                EditorFamily::Vim => Some(DiscoveryProfile::Vim),
+                EditorFamily::Neovim => {
+                    cfg!(target_os = "linux").then_some(DiscoveryProfile::Neovim)
+                }
+                EditorFamily::Nano => Some(DiscoveryProfile::Nano),
+                EditorFamily::Emacs => Some(DiscoveryProfile::Emacs),
+                EditorFamily::Ed
+                | EditorFamily::Micro
+                | EditorFamily::Joe
+                | EditorFamily::Jed
+                | EditorFamily::McEdit => None,
+            };
+            assert_eq!(
+                family_discovery_profile(alias.family),
+                expected,
+                "{}",
+                alias.name
+            );
+        }
     }
 
     #[test]
