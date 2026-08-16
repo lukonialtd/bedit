@@ -124,6 +124,7 @@ child.sendcontrol('k')
 child.send('dynamic mac nano\n')
 child.sendcontrol('o')
 child.send('\r')
+child.expect(r'\[ Wrote [0-9]+ lines \]')
 for _ in range(opened + 1):
     child.sendcontrol('x')
 child.expect(pexpect.EOF)
