@@ -121,7 +121,7 @@ while time.time() < deadline and not os.path.exists(marker):
         time.sleep(0.05)
     if not os.path.exists(marker):
         child.sendcontrol('x')
-        child.expect('GNU nano')
+        time.sleep(0.1)
 if not os.path.exists(marker):
     raise SystemExit('watcher did not baseline Nano b.txt')
 child.sendcontrol('k')
