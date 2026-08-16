@@ -265,3 +265,12 @@ migration. It is intentionally not a verbatim conversation transcript.
     independently verify all four archives, checksums, packaged installation,
     TUI/wrapper/editor and sudo-policy behavior. Do not alter tags, publish a
     release, change the version or repository format, or add unrelated features.
+
+38. Generalize transparent integration around one editor alias/family/process
+    registry. Default system installs to transparent and user installs to named;
+    install supported shims even when editors are absent and resolve executables
+    safely at invocation time without recursion. Reuse session/discovery/sudo
+    engines, distinguish blocking, GUI/detaching, and client/server strategies,
+    defer unproven GUI/client support, add TDD and real boundaries, update docs,
+    commit the focused change, and do not push, tag, release, change repository
+    format, or begin VS Code work. A fresh release candidate is required later.

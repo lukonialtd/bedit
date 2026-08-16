@@ -15,8 +15,8 @@ SHA256SUMS, unpack it, and run the included installer:
 
 The interactive installer asks whether to install for this user or all users,
 whether to use named or transparent editor commands, and how sudo edits should
-select history. Non-interactive defaults are user scope, named mode, and root
-sudo-history policy.
+select history. User-only installs default to named mode; system/all-users
+installs default to transparent mode. Sudo history defaults to root-and-user.
 
 Prebuilt archives are produced for Linux x86_64/ARM64 and macOS Intel/Apple
 Silicon. GitHub release provenance can be checked with `gh attestation verify`.
@@ -50,16 +50,26 @@ line to add and modifies `.bashrc` or `.zshrc` only after explicit approval.
 
 EDITOR MODES
 
-Named mode (the default) installs:
+Named mode (the user-install default) installs:
 
   bedit  bed  bvi  bnvim  bnano  bpico  bemacs
 
-They protect ed, vi, Neovim, Nano, Pico, and Emacs respectively. Transparent
-mode also installs `ed`, `vi`, `nvim`, `nano`, `pico`, and `emacs` shims in the
-selected command directory when the real editor is found. Each shim records the
-resolved underlying editor path, so it cannot recurse through itself. Removing
-the shim immediately reveals the next real editor on PATH. Missing editors are
-reported but do not fail named installation.
+They protect ed, Vim, Neovim, Nano, Pico, and Emacs respectively. Transparent
+mode (the system-install default) installs ordinary-name shims for all supported
+blocking aliases even if the underlying editor is absent. Each shim resolves the
+real executable from the remaining PATH at invocation time, avoids Bedit shim
+directories, and therefore protects an editor installed later without a Bedit
+reinstall. A missing editor reports `bedit: <editor> is not installed`. Removing
+Bedit reveals the next real editor on PATH.
+
+Verified Linux boundaries cover vi/Vim, Neovim, Nano/Pico, Emacs, and ed.
+Registry-backed blocking support is implemented for `vim`, `view`, `ex`, `rvim`,
+`rview`, `rnano`, `emacs-nox`, `xemacs`, `micro`, `joe`, `jstar`, `jed`, and
+`mcedit`; unavailable commands remain deterministic-test-only and
+environment-unverified. GViM/MacVim, Neovide/Goneovim, and emacsclient are
+classified as GUI/detaching or client/server strategies but deferred. Their
+ordinary shims are not installed and protection is not claimed until native,
+bounded process-ownership and completion boundaries are proven.
 
 Useful unattended examples:
 

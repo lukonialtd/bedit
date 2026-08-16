@@ -13,6 +13,15 @@ make_payload() {
     cat >"$dir/$name-rust" <<EOF
 #!/bin/sh
 case \${1-} in --version|-V) echo 'bedit 0.1.0'; exit 0;; esac
+case \${1-} in --editor-registry) printf '%s\n' 'vi bvi' 'vim bvi' 'view bvi' 'ex bvi' 'rvim bvi' 'rview bvi' 'nvim bnvim' 'nano bnano' 'rnano bnano' 'pico bpico' 'emacs bemacs' 'emacs-nox bemacs' 'xemacs bemacs' 'ed bed' 'micro bvi' 'joe bvi' 'jstar bvi' 'jed bvi' 'mcedit bvi'; exit 0;; esac
+if [ -n "\${BEDIT_EDITOR_ALIAS-}" ]; then
+  old_ifs=\$IFS; IFS=:
+  for directory in \${PATH-}; do
+    [ "\$directory" = "\${BEDIT_SHIM_DIR-}" ] && continue
+    if [ -x "\$directory/\$BEDIT_EDITOR_ALIAS" ]; then IFS=\$old_ifs; exec "\$directory/\$BEDIT_EDITOR_ALIAS" "\$@"; fi
+  done
+  IFS=\$old_ifs; echo "bedit: \$BEDIT_EDITOR_ALIAS is not installed" >&2; exit 255
+fi
 case '$name' in
   bvi) exec "\${BEDIT_EDITOR:?}" "\$@" ;;
   bnvim) exec "\${BEDIT_EDITOR:?}" "\$@" ;;
@@ -34,7 +43,7 @@ make_payload "$PAYLOAD"
 if command -v script >/dev/null 2>&1; then
   mkdir -p "$TMP/interactive-home" "$TMP/interactive-real"
   printf '#!/bin/sh\necho interactive-real-vi\n' >"$TMP/interactive-real/vi"; chmod 755 "$TMP/interactive-real/vi"
-  printf '1\n2\n1\nn\n' | timeout 8 script -qec \
+  printf '1\n1\n1\nn\n' | timeout 8 script -qec \
     "HOME='$TMP/interactive-home' PATH='$TMP/interactive-real:/usr/bin:/bin' BEDIT_RUST_BIN_DIR='$PAYLOAD' '$ROOT/install_bedit.sh'" \
     "$TMP/interactive.typescript" >/dev/null
   grep -F 'Install Bedit for:' "$TMP/interactive.typescript" >/dev/null || fail 'interactive scope prompt'
@@ -66,11 +75,14 @@ HOME="$TMP/user-home" PATH="$TMP/user-home/.local/bin:/usr/bin:/bin" \
   "$ROOT/install_bedit.sh" --non-interactive --scope user --from-build "$PAYLOAD" >"$TMP/path-present.out"
 ! grep -F 'is not on PATH' "$TMP/path-present.out" >/dev/null || fail 'PATH-present false warning'
 
-# System/named layout is exercised only below DESTDIR and defaults to dual sudo history.
+# System installs default to transparent mode and dual sudo history.
 DESTDIR="$TMP/system-root" HOME="$TMP/system-home" PATH=/usr/bin:/bin \
   "$ROOT/install_bedit.sh" --non-interactive --scope system --from-build "$PAYLOAD" >/dev/null
 for name in $NAMES; do
   [ -L "$TMP/system-root/usr/local/bin/$name" ] || fail "system named command $name"
+done
+for editor in vi vim nvim nano pico emacs ed micro joe jstar jed mcedit; do
+  [ -x "$TMP/system-root/usr/local/bin/$editor" ] || fail "system default transparent shim $editor"
 done
 grep -Fx 'sudo_history = "root_and_user"' "$TMP/system-root/etc/bedit/config.toml" >/dev/null || fail 'system dual policy default'
 [ "$(stat -c %a "$TMP/system-root/usr/local/libexec/bedit")" = 755 ] || fail 'system support permissions'
@@ -204,14 +216,13 @@ first_hash=$(sha256sum "$DIST/bedit-linux-x86_64.tar.gz" | awk '{print $1}')
 "$ROOT/scripts/package_release.py" --target linux-x86_64 --binary-dir "$PAYLOAD" --output "$DIST" >/dev/null
 [ "$(sha256sum "$DIST/bedit-linux-x86_64.tar.gz" | awk '{print $1}')" = "$first_hash" ] || fail 'release archive is not deterministic'
 
-# Editor detection distinguishes a present editor from missing implementations.
+# Transparent installation is independent of editor availability.
 mkdir -p "$TMP/tool-bin" "$TMP/detect-home"
 for tool in cat dirname tr mkdir chmod install mv ln head grep readlink rm awk cp cmp; do ln -s "$(command -v "$tool")" "$TMP/tool-bin/$tool"; done
 printf '#!/bin/sh\necho detected-vi\n' >"$TMP/tool-bin/vi"; chmod 755 "$TMP/tool-bin/vi"
 HOME="$TMP/detect-home" PATH="$TMP/tool-bin" \
   "$ROOT/install_bedit.sh" --non-interactive --scope user --mode transparent --from-build "$PAYLOAD" >"$TMP/detect.out"
-grep -F 'vi found:' "$TMP/detect.out" >/dev/null || fail 'found editor detection'
-grep -Fx 'nvim not found' "$TMP/detect.out" >/dev/null || fail 'missing editor detection'
-[ ! -e "$TMP/detect-home/.local/bin/nvim" ] || fail 'missing editor received recursive shim'
+[ -x "$TMP/detect-home/.local/bin/vi" ] || fail 'present editor shim missing'
+[ -x "$TMP/detect-home/.local/bin/nvim" ] || fail 'absent editor shim missing'
 
 echo '[production-install] installer contract complete'

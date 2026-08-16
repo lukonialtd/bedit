@@ -1,5 +1,6 @@
 #[cfg(test)]
 use crate::config::Config;
+use crate::editor::{self, EditorFamily};
 use crate::mutation;
 use crate::store::Store;
 use std::collections::BTreeMap;
@@ -296,9 +297,31 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     ] {
         config.create_dir_all(path)?;
     }
-    let editor = env::var("BEDIT_EDITOR")
-        .or_else(|_| env::var("EDITOR"))
-        .unwrap_or_else(|_| spec.editor.to_owned());
+    let transparent_alias = env::var("BEDIT_EDITOR_ALIAS").ok();
+    let editor_path = if let Some(alias) = transparent_alias.as_deref() {
+        let entry = editor::alias(alias)
+            .filter(|entry| entry.supported)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("bedit: unsupported editor alias: {alias}"),
+                )
+            })?;
+        debug_assert_eq!(entry.strategy, editor::ProcessStrategy::SpawnedEditor);
+        let path = env::var_os("PATH").unwrap_or_default();
+        let shim_dir = env::var_os("BEDIT_SHIM_DIR").map(PathBuf::from);
+        editor::resolve_executable(alias, &path, shim_dir.as_deref())?
+    } else {
+        match env::var("BEDIT_EDITOR").or_else(|_| env::var("EDITOR")) {
+            Ok(editor) => PathBuf::from(editor),
+            Err(_) => editor::resolve_executable(
+                spec.editor,
+                &env::var_os("PATH").unwrap_or_default(),
+                None,
+            )?,
+        }
+    };
+    let editor = editor_path.to_string_lossy().into_owned();
     let mut tracks = collect_tracks(&store, &spec, &args)?;
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let terminal = TerminalState::capture(interactive);
@@ -312,8 +335,16 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     let editor_pid = child.id();
     CHILD_PID.store(editor_pid as i32, Ordering::SeqCst);
     let interval = poll_interval();
+    let family = transparent_alias
+        .as_deref()
+        .and_then(editor::alias)
+        .map(|entry| entry.family);
     let discovery_profile = cfg!(target_os = "linux")
-        .then(|| discovery_profile(spec.wrapper))
+        .then(|| {
+            family
+                .map(family_discovery_profile)
+                .unwrap_or_else(|| discovery_profile(spec.wrapper))
+        })
         .flatten()
         .or_else(|| {
             cfg!(target_os = "macos")
@@ -382,6 +413,20 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
         Ok(128 + signal)
     } else {
         Ok(editor_exit_code(status))
+    }
+}
+
+fn family_discovery_profile(family: EditorFamily) -> Option<DiscoveryProfile> {
+    match family {
+        EditorFamily::Vim => Some(DiscoveryProfile::Vim),
+        EditorFamily::Neovim => cfg!(target_os = "linux").then_some(DiscoveryProfile::Neovim),
+        EditorFamily::Nano => Some(DiscoveryProfile::Nano),
+        EditorFamily::Emacs => Some(DiscoveryProfile::Emacs),
+        EditorFamily::Ed
+        | EditorFamily::Micro
+        | EditorFamily::Joe
+        | EditorFamily::Jed
+        | EditorFamily::McEdit => None,
     }
 }
 

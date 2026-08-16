@@ -14,7 +14,7 @@ PURGE_CONFIG=0
 PATH_UPDATE=ask
 COPY=1
 NAMES='bedit bed bvi bnvim bnano bpico bemacs'
-EDITORS='vi nvim nano pico emacs ed'
+LEGACY_EDITORS='vi nvim nano pico emacs ed'
 
 usage() {
   cat <<'EOF'
@@ -32,7 +32,8 @@ Usage: ./install_bedit.sh [OPTIONS]
   --purge-config            With --uninstall, also remove machine config
   --help                    Show this help
 
-Defaults: user scope (~/.local), named mode, sudo history mirrored to root and user.
+Defaults: user scope uses named mode; system scope uses transparent mode;
+sudo history is mirrored to root and user.
 EOF
 }
 
@@ -75,11 +76,19 @@ if [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
     case $answer in ''|1) SCOPE=user ;; 2) SCOPE=system ;; *) die 'selection must be 1 or 2' ;; esac
   fi
   if [ -z "$MODE" ]; then
-    printf '%s\n' 'How should Bedit integrate with your editors?' \
-      '  1. Named Bedit commands (default)' '  2. Transparent editor commands'
-    printf 'Selection [1]: '
+    if [ "$SCOPE" = system ]; then
+      default_mode=transparent; default_choice=1
+      transparent_label='  1. Transparent protection of normal editor commands (default)'
+      named_label='  2. Named Bedit commands only'
+    else
+      default_mode=named; default_choice=2
+      transparent_label='  1. Transparent protection of normal editor commands'
+      named_label='  2. Named Bedit commands only (default)'
+    fi
+    printf '%s\n' 'How should Bedit integrate with editors?' "$transparent_label" "$named_label"
+    printf 'Selection [%s]: ' "$default_choice"
     IFS= read -r answer || answer=
-    case $answer in ''|1) MODE=named ;; 2) MODE=transparent ;; *) die 'selection must be 1 or 2' ;; esac
+    case $answer in '') MODE=$default_mode ;; 1) MODE=transparent ;; 2) MODE=named ;; *) die 'selection must be 1 or 2' ;; esac
   fi
   if [ -z "$SUDO_HISTORY" ]; then
     printf '%s\n' 'Where should Bedit store history for files edited via sudo?' \
@@ -92,7 +101,7 @@ if [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
 fi
 
 SCOPE=${SCOPE:-user}
-MODE=${MODE:-named}
+if [ -z "$MODE" ]; then if [ "$SCOPE" = system ]; then MODE=transparent; else MODE=named; fi; fi
 if [ -z "$PREFIX" ]; then
   if [ "$SCOPE" = user ]; then
     PREFIX=${HOME:?HOME is required}/.local
@@ -158,7 +167,12 @@ if [ "$UNINSTALL" -eq 1 ]; then
     restore_or_remove "$BIN/$name"
     if [ "$installed" -eq 1 ]; then remove_manpage "$MAN/$name.1"; fi
   done
-  for editor in $EDITORS; do restore_or_remove "$BIN/$editor"; done
+  editors=$LEGACY_EDITORS
+  if [ -f "$LIBEXEC/install-manifest" ]; then
+    recorded=$(awk -F= '/^editors=/ { print $2; exit }' "$LIBEXEC/install-manifest")
+    [ -z "$recorded" ] || editors=$recorded
+  fi
+  for editor in $editors; do restore_or_remove "$BIN/$editor"; done
   if [ "$installed" -eq 1 ]; then rm -rf "$LIBEXEC"; fi
   if [ "$PURGE_CONFIG" -eq 1 ]; then rm -f "$CONFIG"; fi
   echo "Bedit removed from $PREFIX; history was preserved."
@@ -180,6 +194,11 @@ if [ "$COPY" -eq 1 ]; then
     [ -x "$SOURCE/$name-rust" ] || { echo "bedit: incomplete payload: missing executable $SOURCE/$name-rust" >&2; exit 1; }
   done
 fi
+
+if [ "$COPY" -eq 0 ]; then SOURCE="$LIBEXEC/current"; fi
+EDITOR_ROWS=$("$SOURCE/bedit-rust" --editor-registry)
+[ -n "$EDITOR_ROWS" ] || die 'payload did not provide an editor registry'
+EDITORS=$(printf '%s\n' "$EDITOR_ROWS" | awk '{print $1}' | tr '\n' ' ')
 
 mkdir -p "$BIN" "$LIBEXEC" "$MAN"
 chmod 755 "$BIN" "$LIBEXEC" "$MAN"
@@ -208,7 +227,7 @@ if [ "$COPY" -eq 1 ]; then
   chmod 755 "$LIBEXEC/versions"
   mv "$stage" "$LIBEXEC/versions/$instance"
   ln -sfn "versions/$instance" "$LIBEXEC/current"
-  printf 'mode=%s\nversion=%s\n' "$MODE" "$release" >"$LIBEXEC/install-manifest"
+  printf 'mode=%s\nversion=%s\neditors=%s\n' "$MODE" "$release" "$EDITORS" >"$LIBEXEC/install-manifest"
   chmod 644 "$LIBEXEC/install-manifest"
   trap - EXIT HUP INT TERM
 else
@@ -248,53 +267,24 @@ if [ -d "$ROOT/man/man1" ]; then
   done
 fi
 
-find_editor() {
-  editor=$1
-  old_ifs=$IFS; IFS=:
-  for directory in ${PATH-}; do
-    [ -n "$directory" ] || directory=.
-    candidate="$directory/$editor"
-    [ -x "$candidate" ] || continue
-    [ "$candidate" = "$BIN/$editor" ] && continue
-    is_bedit_shim "$candidate" && continue
-    is_bedit_link "$candidate" && continue
-    case $candidate in *"
-"*|*"'"*|*'`'*) continue ;; esac
-    case $candidate in /*) ;; *) candidate=$(CDPATH= cd -- "$(dirname -- "$candidate")" && pwd)/$editor ;; esac
-    IFS=$old_ifs; printf '%s\n' "$candidate"; return 0
-  done
-  IFS=$old_ifs
-  return 1
-}
-
-wrapper_for() {
-  case $1 in vi) echo bvi ;; nvim) echo bnvim ;; nano) echo bnano ;; pico) echo bpico ;; emacs) echo bemacs ;; ed) echo bed ;; esac
-}
-
 install_transparent() {
-  editor=$1; real=$2; wrapper=$(wrapper_for "$editor"); file="$BIN/$editor"
+  editor=$1; wrapper=$2; file="$BIN/$editor"
   backup_external "$file"
   cat >"$file.new-$$" <<EOF
 #!/bin/sh
 # Bedit transparent editor shim
 set -eu
-SELF_DIR=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
-BEDIT_EDITOR='$real'
-export BEDIT_EDITOR
-exec "\$SELF_DIR/../libexec/bedit/current/$wrapper-rust" "\$@"
+BEDIT_EDITOR_ALIAS='$editor'
+BEDIT_SHIM_DIR='$BIN'
+export BEDIT_EDITOR_ALIAS BEDIT_SHIM_DIR
+exec '$LIBEXEC/current/$wrapper-rust' "\$@"
 EOF
   chmod 755 "$file.new-$$"
   mv -f "$file.new-$$" "$file"
 }
 
-for editor in $EDITORS; do
-  if real=$(find_editor "$editor"); then
-    echo "$editor found: $real"
-    if [ "$MODE" = transparent ]; then install_transparent "$editor" "$real"; else restore_or_remove "$BIN/$editor"; fi
-  else
-    echo "$editor not found"
-    restore_or_remove "$BIN/$editor"
-  fi
+printf '%s\n' "$EDITOR_ROWS" | while read -r editor wrapper; do
+  if [ "$MODE" = transparent ]; then install_transparent "$editor" "$wrapper"; else restore_or_remove "$BIN/$editor"; fi
 done
 
 write_config() {
