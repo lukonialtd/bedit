@@ -88,7 +88,9 @@ real_nano() {
   BASE="$TMP/nano"; STORE="$BASE/store"; WORK="$BASE/work"
   mkdir -p "$STORE" "$WORK" "$BASE/home"
   printf 'explicit unchanged\n' > "$WORK/a.txt"
-  awk 'BEGIN { for (i=0; i<4096; i++) print "0123456789abcdef0123456789abcdef" }' > "$WORK/b.txt"
+  # Nano closes a Ctrl-R source immediately after reading it. Keep that real
+  # descriptor open long enough for the separate lsof sampler to observe it.
+  awk 'BEGIN { for (i=0; i<131072; i++) print "0123456789abcdef0123456789abcdef" }' > "$WORK/b.txt"
   cp "$WORK/b.txt" "$BASE/original"
   ROOT_ENV="$ROOT" NANO_ENV="$NANO" BASE_ENV="$BASE" STORE_ENV="$STORE" WORK_ENV="$WORK" python3 - <<'PY'
 import os, pexpect, signal, time
@@ -114,7 +116,7 @@ opened = 0
 while time.time() < deadline and not os.path.exists(marker):
     child.sendcontrol('r')
     child.send('b.txt\r')
-    child.expect(r'\[ Read 4096 lines \]')
+    child.expect(r'\[ Read [0-9]+ lines \]')
     opened += 1
 if not os.path.exists(marker):
     raise SystemExit('watcher did not baseline Nano b.txt')
