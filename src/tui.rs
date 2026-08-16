@@ -723,6 +723,32 @@ fn layout_class(width: u16, height: u16) -> LayoutClass {
     }
 }
 
+fn diff_panel_height(class: LayoutClass, terminal_height: u16) -> u16 {
+    if class == LayoutClass::Minimum || terminal_height < 15 {
+        3
+    } else if terminal_height >= 18 {
+        9
+    } else {
+        6
+    }
+}
+
+fn style_diff_line(line: &str) -> ratatui::style::Style {
+    use ratatui::style::{Color, Style};
+    let foreground = if line.starts_with("@@") {
+        Color::Cyan
+    } else if line.starts_with("---") || line.starts_with("+++") {
+        Color::Yellow
+    } else if line.starts_with('+') {
+        Color::Green
+    } else if line.starts_with('-') {
+        Color::Red
+    } else {
+        Color::White
+    };
+    Style::default().fg(foreground).bg(Color::Black)
+}
+
 fn now_epoch() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
@@ -1155,7 +1181,7 @@ fn draw(frame: &mut ratatui::Frame, app: &App) {
         .constraints([
             Constraint::Length(2),
             Constraint::Min(5),
-            Constraint::Length(if class == LayoutClass::Minimum { 3 } else { 6 }),
+            Constraint::Length(diff_panel_height(class, area.height)),
             Constraint::Length(2),
         ])
         .split(area);
@@ -1253,16 +1279,7 @@ fn draw(frame: &mut ratatui::Frame, app: &App) {
     let diff_lines: Vec<Line> = app
         .diff
         .lines()
-        .map(|line| {
-            let color = if line.starts_with('+') && !line.starts_with("+++") {
-                Color::Green
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                Color::Red
-            } else {
-                Color::Gray
-            };
-            Line::from(Span::styled(line.to_owned(), Style::default().fg(color)))
-        })
+        .map(|line| Line::from(Span::styled(line.to_owned(), style_diff_line(line))))
         .collect();
     let marked = app
         .marked_revision
@@ -1271,12 +1288,14 @@ fn draw(frame: &mut ratatui::Frame, app: &App) {
     let label = format!(" DIFF — {}{} ", app.diff_header(), marked);
     frame.render_widget(
         Paragraph::new(diff_lines)
+            .style(Style::default().fg(Color::White).bg(Color::Black))
             .scroll((app.diff_scroll, 0))
             .block(
                 Block::default()
                     .title(label)
                     .borders(Borders::ALL)
-                    .border_style(active(app, Panel::Diff)),
+                    .style(Style::default().fg(Color::White).bg(Color::Black))
+                    .border_style(active(app, Panel::Diff).bg(Color::Black)),
             ),
         outer[2],
     );
@@ -1297,6 +1316,11 @@ fn draw(frame: &mut ratatui::Frame, app: &App) {
         let text = overlay_text_with_width(app, popup.width.saturating_sub(2) as usize);
         frame.render_widget(
             Paragraph::new(text)
+                .style(if app.mode == Mode::Inspect {
+                    Style::default().fg(Color::White).bg(Color::Black)
+                } else {
+                    Style::default().bg(Color::Black)
+                })
                 .scroll((
                     match app.mode {
                         Mode::Inspect => app.inspect_scroll,
@@ -1776,6 +1800,94 @@ mod tests {
         assert!(app.diff_header().contains('→'));
         app.compare_to_current(&store).unwrap();
         assert!(app.diff_header().ends_with("current"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn diff_lines_use_semantic_foregrounds_on_black() {
+        use ratatui::style::{Color, Style};
+        assert_eq!(
+            style_diff_line(" context"),
+            Style::default().fg(Color::White).bg(Color::Black)
+        );
+        assert_eq!(
+            style_diff_line("+added"),
+            Style::default().fg(Color::Green).bg(Color::Black)
+        );
+        assert_eq!(
+            style_diff_line("-removed"),
+            Style::default().fg(Color::Red).bg(Color::Black)
+        );
+        assert_eq!(
+            style_diff_line("@@ -1 +1 @@"),
+            Style::default().fg(Color::Cyan).bg(Color::Black)
+        );
+        assert_eq!(
+            style_diff_line("--- before"),
+            Style::default().fg(Color::Yellow).bg(Color::Black)
+        );
+        assert_eq!(
+            style_diff_line("+++ after"),
+            Style::default().fg(Color::Yellow).bg(Color::Black)
+        );
+        assert_eq!(
+            style_diff_line("not + an addition"),
+            Style::default().fg(Color::White).bg(Color::Black)
+        );
+    }
+
+    #[test]
+    fn normal_diff_panel_is_three_rows_taller_without_squeezing_small_layouts() {
+        assert_eq!(diff_panel_height(LayoutClass::Wide, 30), 9);
+        assert_eq!(diff_panel_height(LayoutClass::Medium, 18), 9);
+        assert_eq!(diff_panel_height(LayoutClass::Medium, 14), 3);
+        assert_eq!(diff_panel_height(LayoutClass::Minimum, 12), 3);
+    }
+
+    #[test]
+    fn inspect_popup_file_body_renders_white() {
+        use ratatui::style::Color;
+        let (base, store) = fixture();
+        let mut app = App::load(&store).unwrap();
+        app.mode = Mode::Inspect;
+        app.inspect = "popup-white-body".into();
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let cells = terminal.backend().buffer().content();
+        let expected: Vec<_> = "popup-white-body"
+            .chars()
+            .map(|value| value.to_string())
+            .collect();
+        let start = cells
+            .windows(expected.len())
+            .position(|window| {
+                window
+                    .iter()
+                    .zip(&expected)
+                    .all(|(cell, expected)| cell.symbol() == expected)
+            })
+            .unwrap();
+        assert!(cells[start..start + "popup-white-body".len()]
+            .iter()
+            .all(|cell| cell.fg == Color::White));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn files_and_history_active_styles_remain_unchanged() {
+        let (base, store) = fixture();
+        let mut app = App::load(&store).unwrap();
+        app.panel = Panel::Files;
+        assert_eq!(
+            active(&app, Panel::Files),
+            ratatui::style::Style::default().fg(ratatui::style::Color::Cyan)
+        );
+        app.panel = Panel::History;
+        assert_eq!(
+            active(&app, Panel::History),
+            ratatui::style::Style::default().fg(ratatui::style::Color::Cyan)
+        );
         fs::remove_dir_all(base).unwrap();
     }
 

@@ -293,3 +293,12 @@ migration. It is intentionally not a verbatim conversation transcript.
     Linux/macOS and release-workflow wiring, and existing sudo/product gates.
     Keep this a testing milestone, fix only newly exposed defects, commit it,
     require another fresh RC, and do not push, tag, publish, or start VS Code.
+
+41. Make two focused TUI readability changes only: render full-file inspection
+    content in white, and enlarge the diff pane by exactly three rows when the
+    terminal can preserve viable FILES/HISTORY panes. Give the diff a black
+    background with semantic white context, green additions, red removals, and
+    contrasting hunk/file headers; preserve navigation, small-terminal safety,
+    and all unrelated TUI/CLI/editor/sudo/install behavior. Add deterministic
+    rendering/layout regressions, run TUI/PTy and full project gates, commit the
+    focused change, and do not push, tag, or release.
