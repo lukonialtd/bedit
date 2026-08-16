@@ -62,7 +62,8 @@ directories, and therefore protects an editor installed later without a Bedit
 reinstall. A missing editor reports `bedit: <editor> is not installed`. Removing
 Bedit reveals the next real editor on PATH.
 
-Verified Linux boundaries cover vi/Vim, Neovim, Nano/Pico, Emacs, and ed.
+Verified Linux boundaries cover vi/Vim, Neovim, Nano, Emacs, ed, and BusyBox vi.
+Pico is implementation-dependent and has compatibility coverage where present.
 Registry-backed blocking support is implemented for `vim`, `view`, `ex`, `rvim`,
 `rview`, `rnano`, `emacs-nox`, `xemacs`, `micro`, `joe`, `jstar`, `jed`, and
 `mcedit`; unavailable commands remain deterministic-test-only and
@@ -70,6 +71,11 @@ environment-unverified. GViM/MacVim, Neovide/Goneovim, and emacsclient are
 classified as GUI/detaching or client/server strategies but deferred. Their
 ordinary shims are not installed and protection is not claimed until native,
 bounded process-ownership and completion boundaries are proven.
+
+Release readiness distinguishes unit, component, synthetic, real-editor, and
+installed-product evidence. `tests/real_editor_acceptance.sh` is the mandatory
+hosted release gate; see `tests/REAL_EDITOR_ACCEPTANCE.md` for the exact matrix
+and for editors that remain environment-unverified or deferred.
 
 Useful unattended examples:
 

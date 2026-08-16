@@ -7,8 +7,8 @@ are unattended defaults; system installs use `/usr/local` and an isolated
 `DESTDIR` seam in tests.
 
 Transparent mode retains every named Bedit command and adds only those ordinary
-editor-name shims whose underlying editors were resolved outside the install
-command directory. Shims export the absolute editor path to the shared wrapper,
+editor-name shims whose underlying editors are resolved outside the install
+command directory at invocation time. Shims export the invoked alias to the shared wrapper,
 preventing PATH recursion. Mode changes and uninstall remove only marked Bedit
 shims and restore any pre-existing command backup. History is never removed;
 machine config is preserved unless `--purge-config` is explicitly requested.

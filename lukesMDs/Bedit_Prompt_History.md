@@ -284,3 +284,12 @@ migration. It is intentionally not a verbatim conversation transcript.
     run real editor and full quality gates, install through the production
     installer only if privileges permit, commit the focused fix, and do not
     push, tag, release, change format, or resume unrelated work.
+
+40. Strengthen the testing model after the escaped Vim discovery defect by
+    defining five evidence tiers and a release-blocking real-editor acceptance
+    gate. Require actual human workflows for claimed editors, installed
+    transparent journeys for primary commands, truthful verified/unverified/
+    deferred documentation, bounded cleanup and concise diagnostics, hosted
+    Linux/macOS and release-workflow wiring, and existing sudo/product gates.
+    Keep this a testing milestone, fix only newly exposed defects, commit it,
+    require another fresh RC, and do not push, tag, publish, or start VS Code.

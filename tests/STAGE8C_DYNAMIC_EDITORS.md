@@ -1,6 +1,7 @@
 # Stage 8C Linux dynamic editor discovery
 
-Stage 8C reuses the single Stage 8B `/proc/<editor-pid>/fd` observer, candidate
+Stage 8C reuses the shared Stage 8B `/proc/<editor-pid>/fd` and bounded Linux
+directory-event observers, candidate
 filter, and existing save-watcher target collection. Wrapper profiles only select
 whether discovery is enabled and add editor-specific asset roots/name rules.
 There are no per-editor scan loops or additional PID sources.

@@ -64,7 +64,12 @@ jobs:
       - name: Shell quality
         # SC1007 misreads the established `CDPATH= cd` environment assignment;
         # SC1003 misreads the installer's intentional quote-rejection pattern.
-        run: shellcheck -s sh -e SC1003,SC1007 install_bedit.sh scripts/verify_release_archive.sh tests/ci_release_engineering.sh
+        run: >-
+          shellcheck -s sh -e SC1003,SC1007 install_bedit.sh
+          scripts/verify_release_archive.sh tests/ci_release_engineering.sh
+          tests/real_editor_acceptance.sh tests/real_vim_dynamic_session.sh
+          tests/real_nvim_human_session.sh tests/real_nano_human_session.sh
+          tests/real_emacs_human_session.sh tests/installed_product_editor_acceptance.sh
       - name: Rust parity, hardening, discovery, and TUI suites
         run: |
           tests/stage4_parity.sh
@@ -78,6 +83,8 @@ jobs:
           tests/stage8f_sudo_history.sh
           tests/stage9_tui.sh
           tests/stage9_1_tui.sh
+      - name: Real-editor and installed-product acceptance
+        run: tests/real_editor_acceptance.sh
       - name: Reporting, installer, release, conformance, and smoke
         run: |
           tests/editor_session_reporting.sh
@@ -123,7 +130,7 @@ jobs:
       - run: cargo check --locked --all-targets
       - run: cargo test --locked --all-targets
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: tests/stage8d_macos_discovery.sh
+      - run: tests/real_editor_acceptance.sh
       - name: Native package and isolated installability
         run: |
           cargo build --locked --release --bins --target aarch64-apple-darwin

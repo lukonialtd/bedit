@@ -157,3 +157,37 @@ EOF
 record=$(find "$STORE/access" -type f -name '*::_::b.txt::_::1::_::a')
 [ "$(awk -F '\t' '{print $4}' "$record")" = vi ] || fail 'fresh transparent vi stored wrong editor'
 echo '[real-vim-dynamic] fresh transparent vi boundary complete'
+
+BASE="$TMP/human-journey"; WORK="$BASE/work"; STORE="$BASE/store"
+mkdir -p "$WORK" "$STORE" "$BASE/home"
+for file in a b c; do printf '%s before\n' "$file" >"$WORK/$file.txt"; cp "$WORK/$file.txt" "$BASE/$file.before"; done
+cat >"$BASE/session.vim" <<'EOF'
+set nomore
+call setline(1, 'a save one')
+write
+sleep 120m
+split b.txt
+sleep 120m
+call setline(1, 'b saved')
+write
+sleep 120m
+vsplit c.txt
+sleep 120m
+call setline(1, 'c saved')
+write
+sleep 120m
+buffer a.txt
+call setline(1, 'a save two')
+write
+sleep 120m
+quitall
+EOF
+(cd "$WORK" && HOME="$BASE/home" BEDIT_HOME="$STORE" BEDIT_EDITOR="$VIM" BEDIT_POLL_SECS=0.01 \
+ timeout --foreground --signal=TERM --kill-after=2 20 "$ROOT/target/debug/bvi-rust" \
+ -N -u NONE -i NONE -n -es a.txt -S "$BASE/session.vim") >"$BASE/out" 2>"$BASE/err"
+[ "$(count "$STORE" a.txt)" -eq 2 ] || fail 'human journey a.txt count'
+[ "$(count "$STORE" b.txt)" -eq 1 ] || fail 'human journey b.txt count'
+[ "$(count "$STORE" c.txt)" -eq 1 ] || fail 'human journey c.txt count'
+cmp "$BASE/a.before" "$(find "$STORE/backups" -name '*::_::a.txt::_::1::_::b')" >/dev/null || fail 'human journey a backup'
+pgrep -f "$BASE.*vim" >/dev/null 2>&1 && fail 'human journey stale process'
+echo '[real-editor:vim][PASS] save, split, vsplit, dynamic files, revisit, controls, new file'

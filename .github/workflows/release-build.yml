@@ -33,6 +33,7 @@ jobs:
           cargo test --locked --all-targets
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo build --locked --release --bins
+          tests/real_editor_acceptance.sh
           tests/stage4_parity.sh
           tests/stage5_parity.sh
           tests/stage6_parity.sh
@@ -98,7 +99,7 @@ jobs:
         if: matrix.target == 'aarch64-apple-darwin'
         run: |
           cargo build --locked --bins
-          tests/stage8d_macos_discovery.sh
+          tests/real_editor_acceptance.sh
       - name: Package through the production packager
         run: >-
           scripts/package_release.py

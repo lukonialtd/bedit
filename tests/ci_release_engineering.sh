@@ -75,6 +75,8 @@ for workflow in "$CI" "$BUILD"; do
 done
 grep -F 'cargo build --locked --release --bins' "$CI" >/dev/null ||
   fail 'Linux CI does not build payload required by temp-prefix release boundary'
+grep -F 'tests/real_editor_acceptance.sh' "$CI" >/dev/null || fail 'CI omits real-editor acceptance'
+grep -F 'tests/real_editor_acceptance.sh' "$BUILD" >/dev/null || fail 'release build omits real-editor acceptance'
 grep -F 'workflow_dispatch:' "$RC" >/dev/null || fail 'release-candidate dispatch trigger missing'
 grep -F 'contents: read' "$RC" >/dev/null || fail 'release-candidate is not read-only'
 ! grep -E 'contents: write|gh release|softprops/action-gh-release|create-release' "$RC" >/dev/null ||
