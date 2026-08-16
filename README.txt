@@ -47,6 +47,13 @@ System scope defaults to:
 System installation normally uses sudo. Bedit never installs into or overwrites
 `/usr/bin`. If `~/.local/bin` is absent from PATH, the installer prints the exact
 line to add and modifies `.bashrc` or `.zshrc` only after explicit approval.
+Transparent interception is a PATH contract: the Bedit shim directory must
+resolve before the real editor. Sudo commonly replaces PATH with `secure_path`;
+for transparent `sudo vi`, `/usr/local/bin` must precede `/usr/bin` in that
+policy. Bedit never edits sudoers. After installation an administrator should
+compare `command -v vi` with `sudo sh -c 'command -v vi'`; both should resolve
+to the intended Bedit shim. A custom sudo rule or absolute `/usr/bin/vi` bypasses
+transparent interception.
 
 EDITOR MODES
 
@@ -96,6 +103,25 @@ and `user` spellings are read as `root_only` and `root_and_user` during the
 pre-release transition. A user-only installation does not request privilege
 merely to change `/etc`; an administrator can set the machine policy later.
 There is no per-user override.
+
+On Linux, the personal mirror is published by a dedicated child which
+permanently drops supplementary groups, GID, and UID before touching the user's
+repository. Existing repository components must be real directories owned by
+that user; symlinks, special files, and paths outside the repository fail the
+mirror without rolling back root's canonical revision. Suspicious existing
+repos must be repaired manually; Bedit will not follow, replace, chown, or
+auto-migrate them. Until secure parity is implemented, privileged
+`root_and_user` mirroring fails closed on non-Linux systems; administrators may
+select `root_only` as the immediate portable mitigation.
+
+Revisions are allocated and fully published under a crash-released kernel lock.
+Concurrent successful writers receive unique monotonic revision numbers without
+silently overwriting backup, diff, access, or actor records.
+
+Security notice: before the 2026-08-16 remediation, `root_and_user` mirror
+publication could follow symlinks in an invoking user's repository while Bedit
+still had root filesystem authority. Existing installations should use
+`root_only` until upgraded and independently re-reviewed.
 
 UPGRADE AND UNINSTALL
 

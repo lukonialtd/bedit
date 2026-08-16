@@ -22,9 +22,18 @@ mirror failure preserves root history and is reported after editor control is
 safe. The legacy four-field access record remains unchanged. When actor differs
 from history owner, an optional actor sidecar is stored under `actors/`.
 
-For the user mirror, Bedit changes ownership only on repository directories and
-objects it creates during that operation. It does not recursively change existing
-repository content.
+On Linux the user mirror runs in a dedicated child which clears supplementary
+groups and permanently sets the invoking user's GID and UID before repository
+locking, allocation, or publication. Root performs no normal mirror chown.
+Existing mirror components are checked without following metadata: they must be
+real directories, remain beneath the configured mirror root, and be owned by the
+invoker. Symlinks and special files fail only the mirror. Non-Linux privileged
+mirroring currently fails closed; `root_only` remains available.
+
+Each repository has a stable advisory publication lock. Canonical allocation and
+all records publish first under the root lock; that lock is released before the
+mirror child takes the user-repository lock. This ordering prevents cross-repo
+deadlock and preserves canonical history on mirror failure.
 
 `tests/stage8f_sudo_history.sh` uses `DESTDIR`, `BEDIT_CONFIG_DIR`, and the
 debug-only runtime config seam, never `/etc/bedit/config.toml`. Real two-user

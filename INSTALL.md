@@ -21,4 +21,20 @@ cargo build --release
 ```
 
 The installer never deletes Bedit history. System installs use `/usr/local` and
-never overwrite `/usr/bin`.
+never overwrite `/usr/bin`. It rejects symlinks and unexpected non-directory
+components in the prefix, bin, libexec, man, and configuration topology rather
+than following them during a privileged install.
+
+Transparent sudo interception depends on command resolution, not merely on a
+successful installation. Sudo commonly supplies a configured `secure_path`; its
+`/usr/local/bin` entry must precede `/usr/bin` for the default system shim to
+intercept `sudo vi`. Bedit does not modify sudoers. Verify both contexts:
+
+```sh
+command -v vi
+sudo sh -c 'command -v vi'
+```
+
+Absolute editor paths and custom sudo policies can bypass Bedit. Use named
+commands explicitly or adjust administrator-controlled PATH policy after local
+review.
