@@ -1,8 +1,9 @@
-use crate::paths::{directory_key, record_name, record_path};
+use crate::paths::{directory_key, record_name};
 use crate::store::{Revision, Store};
+use crate::trusted_fs::TrustedDir;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -28,14 +29,15 @@ struct PreparedRevision<'a> {
 }
 
 pub fn write_tag(store: &Store, revision: &Revision, text: &str) -> io::Result<()> {
-    let path = record_path(
-        &store.config().tags,
-        &revision.key,
-        &revision.leaf,
-        revision.number,
-        't',
-    );
-    atomic_write(store.config(), &path, format!("{text}\n").as_bytes())
+    let repository = Repository::open(store.config())?;
+    let _lock = repository.lock()?;
+    let name = record_name(&revision.key, &revision.leaf, revision.number, 't');
+    repository.tags.write_replace(
+        &name,
+        &staging_name("tag"),
+        format!("{text}\n").as_bytes(),
+        0o600,
+    )
 }
 
 pub fn create_revision(
@@ -51,17 +53,7 @@ pub fn create_revision(
         .and_then(|v| v.to_str())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid file name"))?;
     let key = directory_key(directory);
-    let canonical_lock = RepositoryLock::acquire(store.config())?;
-    let number = store
-        .revisions()?
-        .into_iter()
-        .filter(|r| r.key == key && r.leaf == leaf)
-        .map(|r| r.number)
-        .max()
-        .unwrap_or(0)
-        + 1;
-
-    let generated = generate_diff(store, path, number, baseline, represented);
+    let generated = generate_diff(path, baseline, represented);
     let (backup, diff, fallback) = match generated {
         Ok(diff) if !diff.is_empty() => (baseline, Some(diff), false),
         Ok(_) => (represented, None, false),
@@ -82,8 +74,7 @@ pub fn create_revision(
             diff: diff.as_deref(),
         },
     };
-    publish_revision(store.config(), number, &prepared)?;
-    drop(canonical_lock);
+    let number = allocate_and_publish(store.config(), &prepared)?;
     let mirror_warning = store.mirror_config().and_then(|mirror| {
         publish_mirror(mirror, &prepared)
             .err()
@@ -99,17 +90,12 @@ pub fn create_revision(
 fn allocate_and_publish(
     config: &crate::config::Config,
     prepared: &PreparedRevision<'_>,
-) -> io::Result<()> {
-    let _lock = RepositoryLock::acquire(config)?;
-    let revisions = Store::new(config.clone()).revisions()?;
-    let number = revisions
-        .into_iter()
-        .filter(|revision| revision.key == prepared.key && revision.leaf == prepared.leaf)
-        .map(|revision| revision.number)
-        .max()
-        .unwrap_or(0)
-        + 1;
-    publish_revision(config, number, prepared)
+) -> io::Result<u64> {
+    let repository = Repository::open(config)?;
+    let _lock = repository.lock()?;
+    let number = repository.next_revision(prepared.key, prepared.leaf)?;
+    repository.publish(number, prepared)?;
+    Ok(number)
 }
 
 fn publish_mirror(
@@ -117,7 +103,7 @@ fn publish_mirror(
     prepared: &PreparedRevision<'_>,
 ) -> io::Result<()> {
     let Some((uid, gid)) = config.ownership else {
-        return allocate_and_publish(config, prepared);
+        return allocate_and_publish(config, prepared).map(|_| ());
     };
     config.validate_repository_topology()?;
     #[cfg(not(target_os = "linux"))]
@@ -173,24 +159,8 @@ fn publish_mirror(
 struct RepositoryLock(File);
 
 impl RepositoryLock {
-    fn acquire(config: &crate::config::Config) -> io::Result<Self> {
-        config.create_dir_all(&config.root)?;
-        config.validate_repository_topology()?;
-        let path = config.root.join(".bedit-publication.lock");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-            .open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.file_type().is_file() || metadata.nlink() != 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unsafe repository lock inode",
-            ));
-        }
+    fn acquire(root: &TrustedDir) -> io::Result<Self> {
+        let file = root.open_or_create_regular(".bedit-publication.lock", 0o600)?;
         loop {
             if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) } == 0 {
                 return Ok(Self(file));
@@ -275,110 +245,222 @@ pub fn restore_revision(
     }
 }
 
-fn publish_revision(
-    config: &crate::config::Config,
-    number: u64,
-    prepared: &PreparedRevision<'_>,
-) -> io::Result<()> {
-    let PreparedRevision {
-        full,
-        key,
-        leaf,
-        editor,
-        epoch,
-        payload,
-    } = prepared;
-    for directory in [&config.access, &config.backups, &config.edits, &config.dirs] {
-        config.create_dir_all(directory)?;
-    }
-    let branch = config.dirs.join(key);
-    config.create_dir_all(&branch)?;
-    atomic_write(
-        config,
-        &branch.join(".branch"),
-        format!("{}\n", full.parent().unwrap().display()).as_bytes(),
-    )?;
-
-    let backup_path = record_path(&config.backups, key, leaf, number, 'b');
-    let diff_path = record_path(&config.edits, key, leaf, number, 'd');
-    let access_path = record_path(&config.access, key, leaf, number, 'a');
-    let mut created = Vec::<PathBuf>::new();
-    let result = (|| {
-        atomic_write(config, &backup_path, payload.backup)?;
-        created.push(backup_path.clone());
-        if let Some(bytes) = payload.diff {
-            atomic_write(config, &diff_path, bytes)?;
-            created.push(diff_path.clone());
-        }
-        let stamp = timestamp(*epoch);
-        atomic_write(
-            config,
-            &access_path,
-            format!("{epoch}\t{stamp}\t{}\t{editor}\n", full.display()).as_bytes(),
-        )?;
-        created.push(access_path.clone());
-        if config.actor != config.history_owner {
-            let actor_path = record_path(&config.actors, key, leaf, number, 'u');
-            atomic_write(
-                config,
-                &actor_path,
-                format!("{}\n", config.actor).as_bytes(),
-            )?;
-            created.push(actor_path);
-        }
-        link(config, &branch, leaf, number, 'b', &backup_path)?;
-        if payload.diff.is_some() {
-            link(config, &branch, leaf, number, 'd', &diff_path)?;
-        }
-        link(config, &branch, leaf, number, 'a', &access_path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        for path in created {
-            let _ = fs::remove_file(path);
-        }
-        for kind in ['a', 'b', 'd'] {
-            let _ = fs::remove_file(
-                branch.join(record_name("", leaf, number, kind).trim_start_matches("::_::")),
-            );
-        }
-    }
-    result
+struct Repository {
+    root: TrustedDir,
+    access: TrustedDir,
+    backups: TrustedDir,
+    edits: TrustedDir,
+    dirs: TrustedDir,
+    tags: TrustedDir,
+    actors: TrustedDir,
+    paths: RepositoryPaths,
+    actor: String,
+    history_owner: String,
 }
 
-fn link(
-    config: &crate::config::Config,
-    branch: &Path,
+struct RepositoryPaths {
+    access: PathBuf,
+    backups: PathBuf,
+    edits: PathBuf,
+}
+
+impl Repository {
+    fn open(config: &crate::config::Config) -> io::Result<Self> {
+        let root = TrustedDir::open_or_create_absolute(&config.root, 0o700)?;
+        let access = child_for_config(&root, &config.root, &config.access)?;
+        let backups = child_for_config(&root, &config.root, &config.backups)?;
+        let edits = child_for_config(&root, &config.root, &config.edits)?;
+        let dirs = child_for_config(&root, &config.root, &config.dirs)?;
+        let tags = child_for_config(&root, &config.root, &config.tags)?;
+        let actors = child_for_config(&root, &config.root, &config.actors)?;
+        Ok(Self {
+            root,
+            access,
+            backups,
+            edits,
+            dirs,
+            tags,
+            actors,
+            paths: RepositoryPaths {
+                access: config.access.clone(),
+                backups: config.backups.clone(),
+                edits: config.edits.clone(),
+            },
+            actor: config.actor.clone(),
+            history_owner: config.history_owner.clone(),
+        })
+    }
+
+    fn lock(&self) -> io::Result<RepositoryLock> {
+        RepositoryLock::acquire(&self.root)
+    }
+
+    fn next_revision(&self, key: &str, leaf: &str) -> io::Result<u64> {
+        let mut maximum = 0;
+        for name in self.access.entries()? {
+            let Some(name) = name.to_str() else { continue };
+            let Some((candidate_key, candidate_leaf, number)) =
+                crate::paths::parse_record_name(name, 'a')
+            else {
+                continue;
+            };
+            if candidate_key == key && candidate_leaf == leaf {
+                // Opening the record rejects symlink, special, and multi-link entries.
+                let _ = self.access.open_regular(name, false)?;
+                maximum = maximum.max(number);
+            }
+        }
+        maximum
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("revision number overflow"))
+    }
+
+    fn publish(&self, number: u64, prepared: &PreparedRevision<'_>) -> io::Result<()> {
+        let PreparedRevision {
+            full,
+            key,
+            leaf,
+            editor,
+            epoch,
+            payload,
+        } = prepared;
+        let branch = self.dirs.child_dir_create(key, 0o700)?;
+        branch.write_replace(
+            ".branch",
+            &staging_name("branch"),
+            format!("{}\n", full.parent().unwrap().display()).as_bytes(),
+            0o600,
+        )?;
+
+        let backup_name = record_name(key, leaf, number, 'b');
+        let diff_name = record_name(key, leaf, number, 'd');
+        let access_name = record_name(key, leaf, number, 'a');
+        let actor_name = record_name(key, leaf, number, 'u');
+        let mut created: Vec<(&TrustedDir, String)> = Vec::new();
+        let result = (|| {
+            self.backups.write_noreplace(
+                &backup_name,
+                &staging_name("backup"),
+                payload.backup,
+                0o600,
+            )?;
+            created.push((&self.backups, backup_name.clone()));
+            if let Some(bytes) = payload.diff {
+                self.edits
+                    .write_noreplace(&diff_name, &staging_name("diff"), bytes, 0o600)?;
+                created.push((&self.edits, diff_name.clone()));
+            }
+            let stamp = timestamp(*epoch);
+            self.access.write_noreplace(
+                &access_name,
+                &staging_name("access"),
+                format!("{epoch}\t{stamp}\t{}\t{editor}\n", full.display()).as_bytes(),
+                0o600,
+            )?;
+            created.push((&self.access, access_name.clone()));
+            if self.actor != self.history_owner {
+                self.actors.write_noreplace(
+                    &actor_name,
+                    &staging_name("actor"),
+                    format!("{}\n", self.actor).as_bytes(),
+                    0o600,
+                )?;
+                created.push((&self.actors, actor_name));
+            }
+            publish_index_link(
+                &branch,
+                leaf,
+                number,
+                'b',
+                &self.paths.backups.join(&backup_name),
+            )?;
+            if payload.diff.is_some() {
+                publish_index_link(
+                    &branch,
+                    leaf,
+                    number,
+                    'd',
+                    &self.paths.edits.join(&diff_name),
+                )?;
+            }
+            publish_index_link(
+                &branch,
+                leaf,
+                number,
+                'a',
+                &self.paths.access.join(&access_name),
+            )?;
+            Ok(())
+        })();
+        if result.is_err() {
+            for (directory, name) in created.into_iter().rev() {
+                let _ = directory.unlink_file(&name);
+            }
+            for kind in ['a', 'b', 'd'] {
+                let _ = branch.unlink_file(&format!("{leaf}::_::{number}::_::{kind}"));
+            }
+        }
+        result
+    }
+}
+
+fn child_for_config(root: &TrustedDir, root_path: &Path, child: &Path) -> io::Result<TrustedDir> {
+    let relative = child.strip_prefix(root_path).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("repository child escapes trusted root: {}", child.display()),
+        )
+    })?;
+    let mut components = relative.components();
+    let name = components
+        .next()
+        .and_then(|value| value.as_os_str().to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid repository child"))?;
+    if components.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "repository record directories must be direct children of the trusted root",
+        ));
+    }
+    root.child_dir_create(name, 0o700)
+}
+
+fn publish_index_link(
+    branch: &TrustedDir,
     leaf: &str,
     number: u64,
     kind: char,
     target: &Path,
 ) -> io::Result<()> {
-    let path = branch.join(format!("{leaf}::_::{number}::_::{kind}"));
-    let _ = fs::remove_file(&path);
-    symlink(target, &path)?;
-    config.own_symlink(&path)
+    branch.symlink_noreplace(&format!("{leaf}::_::{number}::_::{kind}"), target)
 }
 
-fn generate_diff(
-    store: &Store,
-    path: &Path,
-    number: u64,
-    baseline: &[u8],
-    represented: &[u8],
-) -> io::Result<Vec<u8>> {
-    let left = store.config().root.join(format!(
-        ".rust-write-left-{}-{number}-{}",
+fn generate_diff(path: &Path, baseline: &[u8], represented: &[u8]) -> io::Result<Vec<u8>> {
+    let scratch = std::env::temp_dir();
+    let left = scratch.join(format!(
+        ".rust-write-left-{}-{}",
         std::process::id(),
         nonce()
     ));
-    let right = store.config().root.join(format!(
-        ".rust-write-right-{}-{number}-{}",
+    let right = scratch.join(format!(
+        ".rust-write-right-{}-{}",
         std::process::id(),
         nonce()
     ));
-    fs::write(&left, baseline)?;
-    fs::write(&right, represented)?;
+    let write_scratch = |path: &Path, bytes: &[u8]| -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(path)?;
+        file.write_all(bytes)
+    };
+    write_scratch(&left, baseline)?;
+    if let Err(error) = write_scratch(&right, represented) {
+        let _ = fs::remove_file(&left);
+        return Err(error);
+    }
     let output = Command::new("diff")
         .args(["-u", "--"])
         .arg(&left)
@@ -404,34 +486,8 @@ fn generate_diff(
     }
 }
 
-fn atomic_write(config: &crate::config::Config, path: &Path, data: &[u8]) -> io::Result<()> {
-    let parent = path.parent().unwrap_or(Path::new("."));
-    config.create_dir_all(parent)?;
-    let staged = parent.join(format!(".bedit-write-{}-{}", std::process::id(), nonce()));
-    config.validate_repository_topology()?;
-    if fs::symlink_metadata(path)
-        .is_ok_and(|metadata| metadata.file_type().is_symlink() || !metadata.is_file())
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unsafe publication destination: {}", path.display()),
-        ));
-    }
-    let result = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&staged)
-        .and_then(|mut file| {
-            file.write_all(data)?;
-            file.sync_all()
-        })
-        .and_then(|_| config.own(&staged))
-        .and_then(|_| fs::rename(&staged, path));
-    let _ = fs::remove_file(staged);
-    result?;
-    Ok(())
+fn staging_name(kind: &str) -> String {
+    format!(".bedit-{kind}-{}-{}", std::process::id(), nonce())
 }
 
 fn timestamp(epoch: u64) -> String {
@@ -455,6 +511,8 @@ fn nonce() -> u128 {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::paths::record_path;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn root_policy_history_can_distinguish_two_sudo_actors() {

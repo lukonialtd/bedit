@@ -1,5 +1,7 @@
 use crate::config::Config;
 use crate::paths::{parse_record_name, record_path};
+#[cfg(target_os = "linux")]
+use crate::trusted_fs::TrustedDir;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -69,6 +71,18 @@ impl Store {
     }
 
     pub fn revisions(&self) -> io::Result<Vec<Revision>> {
+        #[cfg(target_os = "linux")]
+        {
+            return self.trusted_revisions();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.path_revisions()
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn path_revisions(&self) -> io::Result<Vec<Revision>> {
         let mut revisions = Vec::new();
         if !self.config.access.is_dir() {
             return Ok(revisions);
@@ -112,6 +126,88 @@ impl Store {
                 access,
                 backup,
                 diff: diff_path.is_file().then_some(diff_path),
+                tag,
+                actor,
+            });
+        }
+        revisions.sort_by(|a, b| {
+            a.access
+                .path
+                .cmp(&b.access.path)
+                .then(a.number.cmp(&b.number))
+        });
+        Ok(revisions)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn trusted_revisions(&self) -> io::Result<Vec<Revision>> {
+        let root = match TrustedDir::open_absolute(&self.config.root) {
+            Ok(root) => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let access_dir = match trusted_config_child(&root, &self.config.root, &self.config.access) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let backups_dir = trusted_config_child(&root, &self.config.root, &self.config.backups)?;
+        let edits_dir = trusted_config_child(&root, &self.config.root, &self.config.edits)?;
+        let tags_dir = trusted_config_child(&root, &self.config.root, &self.config.tags)?;
+        let actors_dir = match trusted_config_child(&root, &self.config.root, &self.config.actors) {
+            Ok(directory) => Some(directory),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let mut revisions = Vec::new();
+        for name in access_dir.entries()? {
+            let Some(name) = name.to_str() else { continue };
+            let Some((key, leaf, number)) = parse_record_name(name, 'a') else {
+                continue;
+            };
+            let access = parse_access_bytes(&access_dir.read_file(name)?)?;
+            let backup_name = crate::paths::record_name(&key, &leaf, number, 'b');
+            if backups_dir.open_regular(&backup_name, false).is_err() {
+                continue;
+            }
+            let diff_name = crate::paths::record_name(&key, &leaf, number, 'd');
+            let tag_name = crate::paths::record_name(&key, &leaf, number, 't');
+            let actor_name = crate::paths::record_name(&key, &leaf, number, 'u');
+            let tag = match tags_dir.read_file(&tag_name) {
+                Ok(bytes) => Some(
+                    String::from_utf8(bytes)
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+                        .trim_end_matches(['\r', '\n'])
+                        .to_owned(),
+                ),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            let actor = match actors_dir.as_ref().map_or_else(
+                || Err(io::Error::from(io::ErrorKind::NotFound)),
+                |dir| dir.read_file(&actor_name),
+            ) {
+                Ok(bytes) => String::from_utf8(bytes)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.config.history_owner.clone()
+                }
+                Err(error) => return Err(error),
+            };
+            let diff = match edits_dir.open_regular(&diff_name, false) {
+                Ok(_) => Some(record_path(&self.config.edits, &key, &leaf, number, 'd')),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            revisions.push(Revision {
+                key: key.clone(),
+                leaf: leaf.clone(),
+                number,
+                access,
+                backup: record_path(&self.config.backups, &key, &leaf, number, 'b'),
+                diff,
                 tag,
                 actor,
             });
@@ -179,7 +275,39 @@ impl Store {
 }
 
 pub fn parse_access_record(path: &Path) -> io::Result<AccessRecord> {
-    let content = fs::read(path)?;
+    parse_access_bytes(&fs::read(path)?)
+}
+
+#[cfg(target_os = "linux")]
+fn trusted_config_child(
+    root: &TrustedDir,
+    root_path: &Path,
+    child_path: &Path,
+) -> io::Result<TrustedDir> {
+    let relative = child_path.strip_prefix(root_path).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "repository child escapes trusted root: {}",
+                child_path.display()
+            ),
+        )
+    })?;
+    let mut components = relative.components();
+    let name = components
+        .next()
+        .and_then(|part| part.as_os_str().to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid repository child"))?;
+    if components.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "repository record directories must be direct children of the trusted root",
+        ));
+    }
+    root.child_dir(name)
+}
+
+fn parse_access_bytes(content: &[u8]) -> io::Result<AccessRecord> {
     let line = content.split(|b| *b == b'\n').next().unwrap_or(&[]);
     let normalized: Vec<u8> = line
         .iter()

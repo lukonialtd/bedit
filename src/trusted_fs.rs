@@ -1,7 +1,10 @@
 use rustix::fd::OwnedFd;
-use rustix::fs::{self, Mode, OFlags, RenameFlags, ResolveFlags};
-use std::io::{self, Write};
+use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, ResolveFlags};
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, FromRawFd, IntoRawFd};
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Component, Path};
 
 pub struct TrustedDir {
     fd: OwnedFd,
@@ -38,6 +41,31 @@ impl TrustedDir {
         Ok(Self { fd })
     }
 
+    pub fn open_or_create_absolute(path: &Path, mode: u32) -> io::Result<Self> {
+        let relative = path.strip_prefix("/").map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "trusted root must be absolute")
+        })?;
+        let root = fs::open(
+            "/",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?;
+        let mut current = Self { fd: root };
+        for item in relative.components() {
+            let Component::Normal(item) = item else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid absolute directory path",
+                ));
+            };
+            let name = item.to_str().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 directory component")
+            })?;
+            current = current.child_dir_create(name, mode)?;
+        }
+        Ok(current)
+    }
+
     pub fn child_dir(&self, name: &str) -> io::Result<Self> {
         let name = component(name)?;
         let fd = fs::openat2(
@@ -60,6 +88,30 @@ impl TrustedDir {
         self.child_dir(name)
     }
 
+    pub fn descendant_dir_create(&self, relative: &Path, mode: u32) -> io::Result<Self> {
+        let mut current = Self {
+            fd: fs::openat(
+                &self.fd,
+                ".",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?,
+        };
+        for item in relative.components() {
+            let Component::Normal(item) = item else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid relative directory path",
+                ));
+            };
+            let name = item.to_str().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 directory component")
+            })?;
+            current = current.child_dir_create(name, mode)?;
+        }
+        Ok(current)
+    }
+
     pub fn create_file(&self, name: &str, mode: u32) -> io::Result<std::fs::File> {
         let fd = fs::openat2(
             &self.fd,
@@ -79,6 +131,73 @@ impl TrustedDir {
         }
         // SAFETY: ownership is transferred exactly once from OwnedFd to File.
         Ok(unsafe { std::fs::File::from_raw_fd(fd.into_raw_fd()) })
+    }
+
+    pub fn open_regular(&self, name: &str, writable: bool) -> io::Result<std::fs::File> {
+        self.open_regular_with_links(name, writable, true)
+    }
+
+    pub fn open_source_regular(&self, name: &str) -> io::Result<std::fs::File> {
+        self.open_regular_with_links(name, false, false)
+    }
+
+    fn open_regular_with_links(
+        &self,
+        name: &str,
+        writable: bool,
+        require_single_link: bool,
+    ) -> io::Result<std::fs::File> {
+        let access = if writable {
+            OFlags::RDWR
+        } else {
+            OFlags::RDONLY
+        };
+        let fd = fs::openat2(
+            &self.fd,
+            component(name)?,
+            access | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+        )?;
+        let stat = fs::fstat(&fd)?;
+        if fs::FileType::from_raw_mode(stat.st_mode) != fs::FileType::RegularFile
+            || (require_single_link && stat.st_nlink != 1)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "inode is not a single-link regular file",
+            ));
+        }
+        // SAFETY: ownership is transferred exactly once from OwnedFd to File.
+        Ok(unsafe { std::fs::File::from_raw_fd(fd.into_raw_fd()) })
+    }
+
+    pub fn open_or_create_regular(&self, name: &str, mode: u32) -> io::Result<std::fs::File> {
+        match self.create_file(name, mode) {
+            Ok(file) => Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                self.open_regular(name, true)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn read_file(&self, name: &str) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.open_regular(name, false)?.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn entries(&self) -> io::Result<Vec<OsString>> {
+        let mut result = Vec::new();
+        for entry in fs::Dir::read_from(&self.fd)? {
+            let entry = entry?;
+            let bytes = entry.file_name().to_bytes();
+            if bytes != b"." && bytes != b".." {
+                result.push(OsString::from_vec(bytes.to_vec()));
+            }
+        }
+        Ok(result)
     }
 
     pub fn write_noreplace(
@@ -108,6 +227,94 @@ impl TrustedDir {
             let _ = fs::unlinkat(&self.fd, staging_name, fs::AtFlags::empty());
         }
         result
+    }
+
+    pub fn write_replace(
+        &self,
+        final_name: &str,
+        staging_name: &str,
+        bytes: &[u8],
+        mode: u32,
+    ) -> io::Result<()> {
+        let final_name = component(final_name)?;
+        let staging_name = component(staging_name)?;
+        let mut file = self.create_file(staging_name, mode)?;
+        let result = (|| {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            fs::renameat(&self.fd, staging_name, &self.fd, final_name)?;
+            fs::fsync(&self.fd)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::unlinkat(&self.fd, staging_name, AtFlags::empty());
+        }
+        result
+    }
+
+    pub fn symlink_noreplace(&self, name: &str, target: &Path) -> io::Result<()> {
+        fs::symlinkat(target, &self.fd, component(name)?)?;
+        fs::fsync(&self.fd)?;
+        Ok(())
+    }
+
+    pub fn read_link(&self, name: &str) -> io::Result<std::path::PathBuf> {
+        let target = fs::readlinkat(&self.fd, component(name)?, Vec::new())?;
+        Ok(std::path::PathBuf::from(OsString::from_vec(
+            target.into_bytes(),
+        )))
+    }
+
+    pub fn stat_nofollow(&self, name: &str) -> io::Result<fs::Stat> {
+        fs::statat(&self.fd, component(name)?, AtFlags::SYMLINK_NOFOLLOW).map_err(Into::into)
+    }
+
+    pub fn rename_noreplace(&self, source: &str, destination: &str) -> io::Result<()> {
+        fs::renameat_with(
+            &self.fd,
+            component(source)?,
+            &self.fd,
+            component(destination)?,
+            RenameFlags::NOREPLACE,
+        )?;
+        self.sync()
+    }
+
+    pub fn rename_replace(&self, source: &str, destination: &str) -> io::Result<()> {
+        fs::renameat(
+            &self.fd,
+            component(source)?,
+            &self.fd,
+            component(destination)?,
+        )?;
+        self.sync()
+    }
+
+    pub fn symlink_replace(&self, name: &str, staging_name: &str, target: &Path) -> io::Result<()> {
+        let name = component(name)?;
+        let staging_name = component(staging_name)?;
+        fs::symlinkat(target, &self.fd, staging_name)?;
+        let result =
+            fs::renameat(&self.fd, staging_name, &self.fd, name).and_then(|()| fs::fsync(&self.fd));
+        if result.is_err() {
+            let _ = fs::unlinkat(&self.fd, staging_name, AtFlags::empty());
+        }
+        result.map_err(Into::into)
+    }
+
+    pub fn unlink_file(&self, name: &str) -> io::Result<()> {
+        fs::unlinkat(&self.fd, component(name)?, AtFlags::empty())?;
+        fs::fsync(&self.fd)?;
+        Ok(())
+    }
+
+    pub fn remove_empty_dir(&self, name: &str) -> io::Result<()> {
+        fs::unlinkat(&self.fd, component(name)?, AtFlags::REMOVEDIR)?;
+        self.sync()
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        fs::fsync(&self.fd).map_err(Into::into)
     }
 
     pub fn as_fd(&self) -> impl AsFd + '_ {

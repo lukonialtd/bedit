@@ -336,3 +336,14 @@ migration. It is intentionally not a verbatim conversation transcript.
     adversarial tests before implementation, real bedit/faf sudo proofs, full
     product gates, and a fresh security-review archive. Keep functionality
     frozen and do not start Timeline/IDE work, RC, publish, tag, or push.
+
+47. Continue from trusted-fd foundation commit `f32aaba`; migrate repository
+    enumeration/publication, locking, staging/final writes, and the complete
+    installer/uninstaller mutation surface onto it, then run the full real
+    bedit/faf sudo adversarial matrix and final security gates. Stop only for a
+    genuine architecture blocker and keep all feature/release/push work frozen.
+
+48. Resume the accepted trusted-fd migration without partial stopping: complete
+    repository and installer/uninstaller conversion, deterministic race tests,
+    real bedit/faf sudo attacks, and all final product/security gates while
+    retaining the functionality and release freeze.
