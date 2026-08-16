@@ -313,3 +313,26 @@ migration. It is intentionally not a verbatim conversation transcript.
     real sudo proofs, create a fresh architect-review archive, and require an
     independent security re-review. Do not add functionality, alter repository
     format, modify sudoers, run an RC, publish, tag, push, or release.
+
+43. Confirm that prompt-history maintenance remains active and that new
+    user-authored project prompts and decisions continue to be summarized in
+    this file.
+
+44. Complete the frozen security-remediation stage by replacing remaining
+    pathname check/open sequences with Linux descriptor-relative confinement for
+    mirror repositories, locks, staging, final publication, and privileged
+    installer destinations. Expand adversarial race/symlink/special-file and
+    concurrency coverage, require real bedit/faf sudo proofs and full product
+    gates, preserve canonical-first dual history and fail-closed portability,
+    and do not begin Timeline or other features, run an RC, publish, tag, or push.
+
+45. Continue the final security-hardening pass after attempting to refresh the
+    sudo credential cache for the mandatory real-account adversarial tests.
+
+46. Rework privileged filesystem architecture around one narrow Linux trusted
+    directory-fd layer shared by history publication and a Rust-backed installer
+    helper. Require openat2/openat-style confinement, fd-relative locking,
+    allocation, staging, rename, backup, config, upgrade and uninstall, failing
+    adversarial tests before implementation, real bedit/faf sudo proofs, full
+    product gates, and a fresh security-review archive. Keep functionality
+    frozen and do not start Timeline/IDE work, RC, publish, tag, or push.

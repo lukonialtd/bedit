@@ -5,5 +5,7 @@ pub mod identity;
 pub mod mutation;
 pub mod paths;
 pub mod store;
+#[cfg(target_os = "linux")]
+pub mod trusted_fs;
 pub mod tui;
 pub mod wrapper;

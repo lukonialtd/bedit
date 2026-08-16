@@ -13,3 +13,4 @@ path = "src/lib.rs"
 crossterm = "0.28"
 libc = "0.2"
 ratatui = "0.29"
+rustix = { version = "1.1", features = ["fs"] }
