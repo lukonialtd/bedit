@@ -134,6 +134,7 @@ if not active:
 child.sendcontrol('k')
 child.send('dynamic mac nano\n')
 child.sendcontrol('o')
+child.expect('File Name to Write')
 child.send('\r')
 child.expect(r'\[ Wrote [0-9]+ lines \]')
 for _ in range(2):
