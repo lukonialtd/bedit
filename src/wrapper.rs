@@ -787,21 +787,26 @@ fn add_discovered_target(
 }
 
 fn mark_discovered(path: &Path) {
-    let expected = env::var_os("BEDIT_DISCOVERY_EXPECT")
-        .map(PathBuf::from)
-        .map(|path| fs::canonicalize(&path).unwrap_or(path));
-    if expected.as_ref().is_none_or(|expected| expected == path) {
-        if let Some(marker) = env::var_os("BEDIT_DISCOVERY_MARKER") {
-            use std::io::Write;
-            if let Ok(mut file) = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(marker)
-            {
-                let _ = writeln!(file, "{}", path.display());
+    #[cfg(debug_assertions)]
+    {
+        let expected = env::var_os("BEDIT_DISCOVERY_EXPECT")
+            .map(PathBuf::from)
+            .map(|path| fs::canonicalize(&path).unwrap_or(path));
+        if expected.as_ref().is_none_or(|expected| expected == path) {
+            if let Some(marker) = env::var_os("BEDIT_DISCOVERY_MARKER") {
+                use std::io::Write;
+                if let Ok(mut file) = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(marker)
+                {
+                    let _ = writeln!(file, "{}", path.display());
+                }
             }
         }
     }
+    #[cfg(not(debug_assertions))]
+    let _ = path;
 }
 
 #[cfg(any(target_os = "linux", test))]
