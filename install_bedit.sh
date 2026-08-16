@@ -40,6 +40,36 @@ EOF
 die() { echo "bedit: $*" >&2; exit 2; }
 need_value() { [ "$#" -ge 2 ] || die "$1 requires a value"; }
 
+# Validate every existing component without following links. Installation roots
+# are administrator-controlled; any unexpected link or non-directory fails
+# closed before mkdir/install/mv can redirect a privileged write.
+validate_directory_topology() {
+  topology_path=$1
+  case $topology_path in /*) ;; *) die "internal non-absolute install path: $topology_path" ;; esac
+  topology_cursor=
+  old_ifs=$IFS; IFS=/
+  set -f
+  set -- $topology_path
+  set +f
+  IFS=$old_ifs
+  for topology_part in "$@"; do
+    [ -n "$topology_part" ] || continue
+    topology_cursor="$topology_cursor/$topology_part"
+    [ ! -L "$topology_cursor" ] || die "unsafe symlink in install path: $topology_cursor"
+    if [ -e "$topology_cursor" ]; then
+      [ -d "$topology_cursor" ] || die "non-directory install path component: $topology_cursor"
+    fi
+  done
+}
+
+validate_destination() {
+  destination=$1
+  [ ! -L "$destination" ] || is_bedit_link "$destination" || die "unsafe destination symlink: $destination"
+  if [ -e "$destination" ] && [ ! -f "$destination" ]; then
+    die "unsafe non-regular install destination: $destination"
+  fi
+}
+
 while [ "$#" -gt 0 ]; do
   case $1 in
     --scope) need_value "$@"; SCOPE=$2; shift 2 ;;
@@ -200,6 +230,14 @@ EDITOR_ROWS=$("$SOURCE/bedit-rust" --editor-registry)
 [ -n "$EDITOR_ROWS" ] || die 'payload did not provide an editor registry'
 EDITORS=$(printf '%s\n' "$EDITOR_ROWS" | awk '{print $1}' | tr '\n' ' ')
 
+validate_directory_topology "$DESTDIR$PREFIX"
+validate_directory_topology "$BIN"
+validate_directory_topology "$DESTDIR$PREFIX/libexec"
+validate_directory_topology "$LIBEXEC"
+validate_directory_topology "$DESTDIR$PREFIX/share"
+validate_directory_topology "$DESTDIR$PREFIX/share/man"
+validate_directory_topology "$MAN"
+validate_directory_topology "$CONFIG_DIR"
 mkdir -p "$BIN" "$LIBEXEC" "$MAN"
 chmod 755 "$BIN" "$LIBEXEC" "$MAN"
 
@@ -236,6 +274,7 @@ fi
 
 backup_external() {
   file=$1
+  validate_destination "$file"
   if [ -e "$file" ] || [ -L "$file" ]; then
     if ! is_bedit_link "$file" && ! is_bedit_shim "$file" && [ ! -e "$file.bedit-backup" ]; then
       mv "$file" "$file.bedit-backup"
@@ -259,6 +298,7 @@ if [ -d "$ROOT/man/man1" ]; then
   for name in $NAMES; do
     source_man="$ROOT/man/man1/$name.1"; target_man="$MAN/$name.1"
     [ -f "$source_man" ] || continue
+    validate_destination "$target_man"
     if [ -e "$target_man" ] && ! grep -F 'Bedit' "$target_man" >/dev/null 2>&1 && [ ! -e "$target_man.bedit-backup" ]; then
       mv "$target_man" "$target_man.bedit-backup"
     fi
@@ -288,6 +328,8 @@ printf '%s\n' "$EDITOR_ROWS" | while read -r editor wrapper; do
 done
 
 write_config() {
+  validate_directory_topology "$CONFIG_DIR"
+  validate_destination "$CONFIG"
   if [ ! -d "$CONFIG_DIR" ]; then mkdir -p "$CONFIG_DIR"; chmod 755 "$CONFIG_DIR"; fi
   temp="$CONFIG_DIR/.config.toml.$$"
   trap 'rm -f "$temp"' EXIT HUP INT TERM
