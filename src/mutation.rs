@@ -1,8 +1,8 @@
 use crate::paths::{directory_key, record_name, record_path};
 use crate::store::{Revision, Store};
-use std::fs;
-use std::io;
-use std::os::unix::fs::symlink;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -51,6 +51,7 @@ pub fn create_revision(
         .and_then(|v| v.to_str())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid file name"))?;
     let key = directory_key(directory);
+    let canonical_lock = RepositoryLock::acquire(store.config())?;
     let number = store
         .revisions()?
         .into_iter()
@@ -82,20 +83,9 @@ pub fn create_revision(
         },
     };
     publish_revision(store.config(), number, &prepared)?;
+    drop(canonical_lock);
     let mirror_warning = store.mirror_config().and_then(|mirror| {
-        let mirror_store = Store::new(mirror.clone());
-        let revisions = match mirror_store.revisions() {
-            Ok(revisions) => revisions,
-            Err(error) => return Some(format!("user history mirror failed: {error}")),
-        };
-        let mirror_number = revisions
-            .into_iter()
-            .filter(|revision| revision.key == key && revision.leaf == leaf)
-            .map(|revision| revision.number)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        publish_revision(mirror, mirror_number, &prepared)
+        publish_mirror(mirror, &prepared)
             .err()
             .map(|error| format!("user history mirror failed: {error}"))
     });
@@ -106,13 +96,133 @@ pub fn create_revision(
     })
 }
 
+fn allocate_and_publish(
+    config: &crate::config::Config,
+    prepared: &PreparedRevision<'_>,
+) -> io::Result<()> {
+    let _lock = RepositoryLock::acquire(config)?;
+    let revisions = Store::new(config.clone()).revisions()?;
+    let number = revisions
+        .into_iter()
+        .filter(|revision| revision.key == prepared.key && revision.leaf == prepared.leaf)
+        .map(|revision| revision.number)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    publish_revision(config, number, prepared)
+}
+
+fn publish_mirror(
+    config: &crate::config::Config,
+    prepared: &PreparedRevision<'_>,
+) -> io::Result<()> {
+    let Some((uid, gid)) = config.ownership else {
+        return allocate_and_publish(config, prepared);
+    };
+    config.validate_repository_topology()?;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (uid, gid, prepared);
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "secure privileged user-history mirroring is currently supported only on Linux; use root_only",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let pid = libc::fork();
+        if pid < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if pid == 0 {
+            let ok = libc::setgroups(0, std::ptr::null()) == 0
+                && libc::setgid(gid) == 0
+                && libc::setuid(uid) == 0
+                && libc::geteuid() == uid
+                && libc::getegid() == gid;
+            let mut unprivileged = config.clone();
+            unprivileged.ownership = None;
+            let code = if ok && allocate_and_publish(&unprivileged, prepared).is_ok() {
+                0
+            } else {
+                1
+            };
+            libc::_exit(code);
+        }
+        let mut status = 0;
+        loop {
+            if libc::waitpid(pid, &mut status, 0) >= 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "secure unprivileged mirror publisher rejected the repository",
+            ))
+        }
+    }
+}
+
+struct RepositoryLock(File);
+
+impl RepositoryLock {
+    fn acquire(config: &crate::config::Config) -> io::Result<Self> {
+        config.create_dir_all(&config.root)?;
+        config.validate_repository_topology()?;
+        let path = config.root.join(".bedit-publication.lock");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.file_type().is_file() || metadata.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsafe repository lock inode",
+            ));
+        }
+        loop {
+            if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) } == 0 {
+                return Ok(Self(file));
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+}
+
+impl Drop for RepositoryLock {
+    fn drop(&mut self) {
+        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&self.0), libc::LOCK_UN) };
+    }
+}
+
 pub fn replace_live(path: &Path, data: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     let nonce = nonce();
     let staged = parent.join(format!(".bedit-restore-{}-{nonce}", std::process::id()));
     let permissions = fs::metadata(path)?.permissions();
     let result = (|| {
-        fs::write(&staged, data)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(&staged)?;
+        file.write_all(data)?;
+        file.sync_all()?;
         fs::set_permissions(&staged, permissions)?;
         fs::rename(&staged, path)
     })();
@@ -298,7 +408,25 @@ fn atomic_write(config: &crate::config::Config, path: &Path, data: &[u8]) -> io:
     let parent = path.parent().unwrap_or(Path::new("."));
     config.create_dir_all(parent)?;
     let staged = parent.join(format!(".bedit-write-{}-{}", std::process::id(), nonce()));
-    let result = fs::write(&staged, data)
+    config.validate_repository_topology()?;
+    if fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.file_type().is_symlink() || !metadata.is_file())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unsafe publication destination: {}", path.display()),
+        ));
+    }
+    let result = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(&staged)
+        .and_then(|mut file| {
+            file.write_all(data)?;
+            file.sync_all()
+        })
         .and_then(|_| config.own(&staged))
         .and_then(|_| fs::rename(&staged, path));
     let _ = fs::remove_file(staged);
@@ -549,6 +677,90 @@ mod tests {
                 .len(),
             2
         );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn concurrent_writers_publish_unique_complete_revisions() {
+        let base = std::env::temp_dir().join(format!("bedit-concurrent-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/shared.txt");
+        let config = Config::load(base.join("store"), &base.join("missing"), &base).unwrap();
+        let mut writers = Vec::new();
+        for value in 0..16 {
+            let path = path.clone();
+            let config = config.clone();
+            writers.push(std::thread::spawn(move || {
+                let content = format!("writer-{value}\n");
+                create_revision(
+                    &Store::new(config),
+                    &path,
+                    "vi",
+                    content.as_bytes(),
+                    content.as_bytes(),
+                )
+                .unwrap();
+            }));
+        }
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let store = Store::new(config);
+        let revisions = store.revisions().unwrap();
+        assert_eq!(revisions.len(), 16);
+        assert_eq!(
+            revisions
+                .iter()
+                .map(|revision| revision.number)
+                .collect::<Vec<_>>(),
+            (1..=16).collect::<Vec<_>>()
+        );
+        let mut contents = revisions
+            .iter()
+            .map(|revision| String::from_utf8(store.render(revision).unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        contents.sort();
+        let mut expected = (0..16)
+            .map(|value| format!("writer-{value}\n"))
+            .collect::<Vec<_>>();
+        expected.sort();
+        assert_eq!(contents, expected);
+        assert!(fs::read_dir(&store.config().root)
+            .unwrap()
+            .all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".bedit-write-")));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn mirror_root_symlink_fails_without_touching_victim() {
+        let base = std::env::temp_dir().join(format!("bedit-mirror-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        fs::create_dir_all(base.join("victim")).unwrap();
+        fs::write(base.join("victim/sentinel"), "unchanged\n").unwrap();
+        let path = base.join("work/privileged.conf");
+        let root = Config::load(base.join("root-store"), &base.join("missing"), &base).unwrap();
+        let user = Config::load(base.join("user-store"), &base.join("missing"), &base).unwrap();
+        symlink(base.join("victim"), &user.root).unwrap();
+        let made = create_revision(
+            &Store::with_mirror(root, user),
+            &path,
+            "vi",
+            b"before\n",
+            b"after\n",
+        )
+        .unwrap();
+        assert!(made.mirror_warning.is_some());
+        assert_eq!(
+            fs::read(base.join("victim/sentinel")).unwrap(),
+            b"unchanged\n"
+        );
+        assert_eq!(fs::read_dir(base.join("victim")).unwrap().count(), 1);
         fs::remove_dir_all(base).unwrap();
     }
 }

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::identity::{runtime_identity, system_config_path, RuntimeIdentity, SudoHistoryPolicy};
@@ -117,6 +118,7 @@ impl Config {
     }
 
     pub fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.validate_path_topology(path)?;
         let mut missing = Vec::new();
         let mut cursor = path;
         while !cursor.exists() {
@@ -125,8 +127,69 @@ impl Config {
             cursor = parent;
         }
         fs::create_dir_all(path)?;
+        self.validate_path_topology(path)?;
         for created in missing.into_iter().rev() {
             self.own(&created)?;
+        }
+        Ok(())
+    }
+
+    pub fn validate_repository_topology(&self) -> io::Result<()> {
+        for path in [
+            &self.root,
+            &self.access,
+            &self.backups,
+            &self.edits,
+            &self.dirs,
+            &self.tags,
+            &self.actors,
+        ] {
+            if self.ownership.is_some() && !path.starts_with(&self.root) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("repository path escapes root: {}", path.display()),
+                ));
+            }
+            self.validate_path_topology(path)?;
+        }
+        Ok(())
+    }
+
+    fn validate_path_topology(&self, path: &Path) -> io::Result<()> {
+        let mut cursor = PathBuf::new();
+        for component in path.components() {
+            cursor.push(component.as_os_str());
+            match fs::symlink_metadata(&cursor) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("unsafe symlink in repository path: {}", cursor.display()),
+                        ));
+                    }
+                    if cursor != path && !metadata.is_dir() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("non-directory repository component: {}", cursor.display()),
+                        ));
+                    }
+                    if cursor.starts_with(&self.root) {
+                        if let Some((uid, _)) = self.ownership {
+                            if metadata.uid() != uid {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::PermissionDenied,
+                                    format!(
+                                        "repository component is not owned by uid {uid}: {}",
+                                        cursor.display()
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }

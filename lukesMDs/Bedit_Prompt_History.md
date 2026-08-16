@@ -302,3 +302,14 @@ migration. It is intentionally not a verbatim conversation transcript.
     and all unrelated TUI/CLI/editor/sudo/install behavior. Add deterministic
     rendering/layout regressions, run TUI/PTy and full project gates, commit the
     focused change, and do not push, tag, or release.
+
+42. Freeze v0.1.0 RC functionality and remediate every 2026-08-16 architect
+    security-review finding: prevent privileged user-mirror symlink/path escape
+    with privilege separation and no-follow defenses, serialize revision
+    allocation/publication, compile-time gate discovery marker hooks, harden all
+    installer destination topology, and document sudo secure_path/PATH ordering.
+    Add permanent adversarial and concurrency coverage, preserve canonical-first
+    root_and_user/root_only/actor semantics, run focused and full gates plus safe
+    real sudo proofs, create a fresh architect-review archive, and require an
+    independent security re-review. Do not add functionality, alter repository
+    format, modify sudoers, run an RC, publish, tag, push, or release.
