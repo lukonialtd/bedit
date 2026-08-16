@@ -234,3 +234,16 @@ migration. It is intentionally not a verbatim conversation transcript.
     resuming from the normal push step. Continue hosted main CI diagnosis and the
     non-publishing `v0.1.0` release-candidate exercise, but still do not create a
     version tag or publish a GitHub Release.
+
+34. After the GitHub API rate-limit pause, authorize retrying the hosted CI and
+    release-candidate verification. Continue to the same stop-before-release
+    boundary: inspect the latest pushed CI, run and verify the non-publishing
+    four-target release candidate, and do not create or publish `v0.1.0`.
+
+35. Fix the observed sudo actor-attribution defect without changing sudo-history
+    routing or repository format. Resolve and retain one validated session actor
+    distinct from the history owner across explicit and discovered files, repeated
+    saves, restore/goto publication, CLI/TUI presentation, and transparent `vi`.
+    Add regressions first, prove safe root/user/direct-root and spoof behavior at
+    real two-user sudo boundaries, run all Rust/editor/installer gates, and commit
+    the focused fix without pushing, tagging, releasing, or expanding features.

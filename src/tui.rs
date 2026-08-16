@@ -1721,6 +1721,33 @@ mod tests {
     }
 
     #[test]
+    fn stored_sudo_actor_is_used_by_timeline_activity_search_and_inspection() {
+        let base =
+            std::env::temp_dir().join(format!("bedit-tui-sudo-actor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/a.txt");
+        fs::write(&path, "after\n").unwrap();
+        let mut config = Config::load(base.join("store"), &base.join("missing"), &base).unwrap();
+        config.history_owner = "root".into();
+        config.actor = "faf".into();
+        let store = Store::new(config);
+        mutation::create_revision(&store, &path, "vi", b"before\n", b"after\n").unwrap();
+
+        let mut app = App::load(&store).unwrap();
+        let revision = app.selected_revision().unwrap();
+        assert_eq!(revision.actor, "faf");
+        assert!(timeline_row(revision, true, 100).contains("faf"));
+        assert!(activity_row(&app.activity[0], 100).contains("faf"));
+        app.input = "after".into();
+        app.search(&store).unwrap();
+        assert_eq!(app.search_results[0].actor, "faf");
+        app.mode = Mode::Inspect;
+        assert!(overlay_text(&app).contains("faf"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn diff_hunks_pages_and_comparisons_preserve_state() {
         let (base, store) = fixture();
         let mut app = App::load(&store).unwrap();

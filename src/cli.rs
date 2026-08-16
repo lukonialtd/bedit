@@ -425,15 +425,6 @@ fn warn_fallback(path: &Path, number: u64, fallback: bool) {
     }
 }
 
-fn current_user() -> String {
-    Command::new("id")
-        .arg("-un")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_default()
-}
 fn short_stamp(epoch: u64) -> String {
     if epoch == 0 {
         return String::new();
@@ -834,8 +825,13 @@ struct ListItem {
     kind: &'static str,
     epoch: u64,
     editor: String,
-    user: String,
+    actor: String,
 }
+
+fn recorded_actor(revision: Option<&Revision>) -> &str {
+    revision.map_or("", |revision| revision.actor.as_str())
+}
+
 fn listing(store: &Store, flag: &str, args: &[String], out: &Output) -> Result<(), CliError> {
     let scope = if args.len() > 1 {
         "*"
@@ -890,7 +886,7 @@ fn listing(store: &Store, flag: &str, args: &[String], out: &Output) -> Result<(
             },
             epoch: row.map_or(0, |r| r.access.epoch),
             editor: row.map_or(String::new(), |r| r.access.editor.chars().take(4).collect()),
-            user: row.map_or_else(current_user, |r| r.actor.clone()),
+            actor: recorded_actor(row).to_owned(),
         });
     }
     match flag {
@@ -901,8 +897,8 @@ fn listing(store: &Store, flag: &str, args: &[String], out: &Output) -> Result<(
                 .then(a.kind.cmp(b.kind))
         }),
         "-lsu" => items.sort_by(|a, b| {
-            a.user
-                .cmp(&b.user)
+            a.actor
+                .cmp(&b.actor)
                 .then(b.epoch.cmp(&a.epoch))
                 .then(a.display.cmp(&b.display))
         }),
@@ -939,7 +935,7 @@ fn listing(store: &Store, flag: &str, args: &[String], out: &Output) -> Result<(
                     kind,
                     short_stamp(i.epoch),
                     i.editor,
-                    i.user
+                    i.actor
                 );
             }
             println!();
@@ -952,7 +948,12 @@ fn listing(store: &Store, flag: &str, args: &[String], out: &Output) -> Result<(
         .max()
         .unwrap_or(4)
         .max(4);
-    let uw = items.iter().map(|i| i.user.len()).max().unwrap_or(4).max(4);
+    let uw = items
+        .iter()
+        .map(|i| i.actor.len())
+        .max()
+        .unwrap_or(4)
+        .max(4);
     println!(
         "{}  {}  {}  {}  {}  {}",
         out.label(format!("{:<fw$}", "FILE")),
@@ -985,8 +986,35 @@ fn listing(store: &Store, flag: &str, args: &[String], out: &Output) -> Result<(
             kind,
             short_stamp(i.epoch),
             i.editor,
-            i.user
+            i.actor
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod actor_presentation_tests {
+    use super::*;
+
+    #[test]
+    fn listing_uses_stored_actor_and_never_substitutes_current_user() {
+        let revision = Revision {
+            key: "tmp".into(),
+            leaf: "a.txt".into(),
+            number: 2,
+            access: crate::store::AccessRecord {
+                epoch: 1,
+                stamp: "1970-01-01 00:00:01 +0000".into(),
+                path: "/tmp/a.txt".into(),
+                editor: "vi".into(),
+            },
+            backup: "/tmp/backup".into(),
+            diff: None,
+            tag: None,
+            actor: "faf".into(),
+        };
+
+        assert_eq!(recorded_actor(Some(&revision)), "faf");
+        assert_eq!(recorded_actor(None), "");
+    }
 }
