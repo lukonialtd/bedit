@@ -486,9 +486,10 @@ mod tests {
             create_revision(&Store::with_mirror(root, user), &path, "vi", before, after).unwrap();
         }
         let root = Store::new(Config::load(root_path, &base.join("missing"), &base).unwrap());
-        let bedit = Store::new(
-            Config::load(base.join("bedit-store"), &base.join("missing"), &base).unwrap(),
-        );
+        let mut bedit_config =
+            Config::load(base.join("bedit-store"), &base.join("missing"), &base).unwrap();
+        bedit_config.history_owner = "bedit".into();
+        let bedit = Store::new(bedit_config);
         let mut faf_config =
             Config::load(base.join("faf-store"), &base.join("missing"), &base).unwrap();
         faf_config.history_owner = "faf".into();

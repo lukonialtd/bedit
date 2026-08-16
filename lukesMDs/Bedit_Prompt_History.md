@@ -257,3 +257,11 @@ migration. It is intentionally not a verbatim conversation transcript.
     format, cover sessions/discovery/restores and real two-user transparent-editor
     boundaries, update installer/docs, require a fresh release candidate, commit
     the focused change, and do not push, tag, publish, or expand unrelated scope.
+
+37. Run a fresh non-publishing v0.1.0 release candidate after the sudo-history
+    semantic change: inspect and preserve any existing tag/release state, push
+    main normally, require green hosted Linux/macOS/security/product gates, fix
+    hosted-only regressions minimally, dispatch the read-only RC workflow, and
+    independently verify all four archives, checksums, packaged installation,
+    TUI/wrapper/editor and sudo-policy behavior. Do not alter tags, publish a
+    release, change the version or repository format, or add unrelated features.
