@@ -818,6 +818,7 @@ fn activity_row(revision: &Revision, width: usize) -> String {
         .unwrap_or_default();
     let path = revision.access.path.display();
     let row = if width >= 80 {
+        let path = fit(path.to_string(), 30);
         format!(
             "{:<16} {:<30} {:<7} {:<10}{tag}",
             format_timestamp(revision.access.epoch, now_epoch()),
@@ -1729,8 +1730,9 @@ mod tests {
 
     #[test]
     fn stored_sudo_actor_is_used_by_timeline_activity_search_and_inspection() {
-        let base =
-            std::env::temp_dir().join(format!("bedit-tui-sudo-actor-{}", std::process::id()));
+        let base = std::env::temp_dir()
+            .join("long-path-that-must-not-push-stored-actor-out-of-the-activity-row")
+            .join(format!("bedit-tui-sudo-actor-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("work")).unwrap();
         let path = base.join("work/a.txt");
