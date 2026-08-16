@@ -167,199 +167,47 @@ if [ -z "$SUDO_HISTORY" ] && [ -f "$CONFIG" ]; then
 fi
 SUDO_HISTORY=${SUDO_HISTORY:-root_and_user}
 
-is_bedit_shim() {
-  file=$1
-  [ -f "$file" ] && { head -n 2 "$file" 2>/dev/null | grep -F 'Bedit transparent editor shim' >/dev/null; }
-}
+if [ -n "${BEDIT_RUST_BIN_DIR-}" ]; then
+  SOURCE=$BEDIT_RUST_BIN_DIR
+elif [ -n "$FROM_BUILD" ]; then
+  SOURCE=$FROM_BUILD
+elif [ -d "$ROOT/payload" ]; then
+  SOURCE=$ROOT/payload
+else
+  SOURCE=$ROOT/target/release
+fi
+if [ "$COPY" -eq 0 ]; then SOURCE="$LIBEXEC/current"; fi
 
-is_bedit_link() {
-  file=$1
-  [ -L "$file" ] || return 1
-  case $(readlink "$file") in *libexec/bedit*) return 0 ;; *) return 1 ;; esac
-}
+HELPER="$SOURCE/bedit-rust"
+if [ -x "$ROOT/target/release/bedit-rust" ]; then
+  HELPER="$ROOT/target/release/bedit-rust"
+elif [ -x "$ROOT/target/debug/bedit-rust" ]; then
+  HELPER="$ROOT/target/debug/bedit-rust"
+elif [ "$UNINSTALL" -eq 1 ] && [ -x "$LIBEXEC/current/bedit-rust" ]; then
+  HELPER="$LIBEXEC/current/bedit-rust"
+fi
+[ -x "$HELPER" ] || die "trusted installer helper is unavailable: $HELPER"
 
-restore_or_remove() {
-  file=$1
-  if is_bedit_link "$file" || is_bedit_shim "$file"; then rm -f "$file"; fi
-  if [ ! -e "$file" ] && [ -e "$file.bedit-backup" ]; then mv "$file.bedit-backup" "$file"; fi
-}
+# Kept in lockstep with the frozen v0.1.0 registry. The helper validates every
+# component before using it and never executes an unvalidated source payload.
+EDITOR_SPEC='vi:bvi,vim:bvi,view:bvi,ex:bvi,rvim:bvi,rview:bvi,nvim:bnvim,nano:bnano,rnano:bnano,pico:bpico,emacs:bemacs,emacs-nox:bemacs,xemacs:bemacs,ed:bed,micro:bvi,joe:bvi,jstar:bvi,jed:bvi,mcedit:bvi'
 
-remove_manpage() {
-  file=$1
-  if [ -f "$file" ]; then rm -f "$file"; fi
-  if [ ! -e "$file" ] && [ -e "$file.bedit-backup" ]; then mv "$file.bedit-backup" "$file"; fi
-}
+helper_action=install
+if [ "$UNINSTALL" -eq 1 ]; then helper_action=uninstall; fi
+helper_config=$CONFIG
+if [ "$SCOPE" = user ] && [ -z "${BEDIT_CONFIG_DIR-}" ]; then
+  helper_config=-
+fi
+validate_directory_topology "$DESTDIR$PREFIX"
+if [ "$helper_config" != - ]; then validate_directory_topology "$CONFIG_DIR"; fi
+"$HELPER" --trusted-install-helper "$helper_action" "$DESTDIR$PREFIX" "$helper_config" \
+  "$MODE" "$SUDO_HISTORY" "$SOURCE" "$ROOT" "$EDITOR_SPEC" "$COPY" "$PURGE_CONFIG"
 
 if [ "$UNINSTALL" -eq 1 ]; then
-  installed=0
-  if [ -f "$LIBEXEC/install-manifest" ] && grep -F 'mode=' "$LIBEXEC/install-manifest" >/dev/null 2>&1; then installed=1; fi
-  for name in $NAMES; do
-    restore_or_remove "$BIN/$name"
-    if [ "$installed" -eq 1 ]; then remove_manpage "$MAN/$name.1"; fi
-  done
-  editors=$LEGACY_EDITORS
-  if [ -f "$LIBEXEC/install-manifest" ]; then
-    recorded=$(awk -F= '/^editors=/ { print $2; exit }' "$LIBEXEC/install-manifest")
-    [ -z "$recorded" ] || editors=$recorded
-  fi
-  for editor in $editors; do restore_or_remove "$BIN/$editor"; done
-  if [ "$installed" -eq 1 ]; then rm -rf "$LIBEXEC"; fi
-  if [ "$PURGE_CONFIG" -eq 1 ]; then rm -f "$CONFIG"; fi
   echo "Bedit removed from $PREFIX; history was preserved."
   exit 0
 fi
-
-if [ "$COPY" -eq 1 ]; then
-  if [ -n "${BEDIT_RUST_BIN_DIR-}" ]; then
-    SOURCE=$BEDIT_RUST_BIN_DIR
-  elif [ -n "$FROM_BUILD" ]; then
-    SOURCE=$FROM_BUILD
-  elif [ -d "$ROOT/payload" ]; then
-    SOURCE=$ROOT/payload
-  else
-    SOURCE=$ROOT/target/release
-  fi
-  # Validate the full payload before creating or rerouting any install path.
-  for name in $NAMES; do
-    [ -x "$SOURCE/$name-rust" ] || { echo "bedit: incomplete payload: missing executable $SOURCE/$name-rust" >&2; exit 1; }
-  done
-fi
-
-if [ "$COPY" -eq 0 ]; then SOURCE="$LIBEXEC/current"; fi
-EDITOR_ROWS=$("$SOURCE/bedit-rust" --editor-registry)
-[ -n "$EDITOR_ROWS" ] || die 'payload did not provide an editor registry'
-EDITORS=$(printf '%s\n' "$EDITOR_ROWS" | awk '{print $1}' | tr '\n' ' ')
-
-validate_directory_topology "$DESTDIR$PREFIX"
-validate_directory_topology "$BIN"
-validate_directory_topology "$DESTDIR$PREFIX/libexec"
-validate_directory_topology "$LIBEXEC"
-validate_directory_topology "$DESTDIR$PREFIX/share"
-validate_directory_topology "$DESTDIR$PREFIX/share/man"
-validate_directory_topology "$MAN"
-validate_directory_topology "$CONFIG_DIR"
-mkdir -p "$BIN" "$LIBEXEC" "$MAN"
-chmod 755 "$BIN" "$LIBEXEC" "$MAN"
-
-# Preserve a pre-production direct payload before moving it behind `current`.
-for name in $NAMES; do
-  legacy="$LIBEXEC/$name-rust"
-  if [ -f "$legacy" ]; then
-    if [ ! -f "$legacy.previous" ]; then cp -p "$legacy" "$legacy.previous"; fi
-    rm -f "$legacy"
-  fi
-done
-# Remove migration-era duplicate implementation payloads if an old install left them.
-for name in bedit bed bvi bnano bpico bemacs; do rm -f "$BIN/$name-perl" "$LIBEXEC/$name-perl"; done
-
-if [ "$COPY" -eq 1 ]; then
-  release=$("$SOURCE/bedit-rust" --version 2>/dev/null | tr -cd 'A-Za-z0-9._-')
-  [ -n "$release" ] || release=bedit-unknown
-  instance="$release-$$"
-  stage="$LIBEXEC/.stage-$$"
-  trap 'rm -rf "$stage"' EXIT HUP INT TERM
-  mkdir -p "$stage"
-  chmod 755 "$stage"
-  for name in $NAMES; do install -m 755 "$SOURCE/$name-rust" "$stage/$name-rust"; done
-  mkdir -p "$LIBEXEC/versions"
-  chmod 755 "$LIBEXEC/versions"
-  mv "$stage" "$LIBEXEC/versions/$instance"
-  ln -sfn "versions/$instance" "$LIBEXEC/current"
-  printf 'mode=%s\nversion=%s\neditors=%s\n' "$MODE" "$release" "$EDITORS" >"$LIBEXEC/install-manifest"
-  chmod 644 "$LIBEXEC/install-manifest"
-  trap - EXIT HUP INT TERM
-else
-  [ -x "$LIBEXEC/current/bedit-rust" ] || { echo 'bedit: no installed payload for --no-copy' >&2; exit 1; }
-fi
-
-backup_external() {
-  file=$1
-  validate_destination "$file"
-  if [ -e "$file" ] || [ -L "$file" ]; then
-    if ! is_bedit_link "$file" && ! is_bedit_shim "$file" && [ ! -e "$file.bedit-backup" ]; then
-      mv "$file" "$file.bedit-backup"
-    else
-      rm -f "$file"
-    fi
-  fi
-}
-
-install_named_link() {
-  name=$1; file="$BIN/$name"
-  backup_external "$file"
-  ln -s "../libexec/bedit/current/$name-rust" "$file.new-$$"
-  mv -f "$file.new-$$" "$file"
-}
-
-for name in $NAMES; do install_named_link "$name"; done
-
-# Install manual pages when present in either a source checkout or release archive.
-if [ -d "$ROOT/man/man1" ]; then
-  for name in $NAMES; do
-    source_man="$ROOT/man/man1/$name.1"; target_man="$MAN/$name.1"
-    [ -f "$source_man" ] || continue
-    validate_destination "$target_man"
-    if [ -e "$target_man" ] && ! grep -F 'Bedit' "$target_man" >/dev/null 2>&1 && [ ! -e "$target_man.bedit-backup" ]; then
-      mv "$target_man" "$target_man.bedit-backup"
-    fi
-    install -m 644 "$source_man" "$target_man.new-$$"
-    mv -f "$target_man.new-$$" "$target_man"
-  done
-fi
-
-install_transparent() {
-  editor=$1; wrapper=$2; file="$BIN/$editor"
-  backup_external "$file"
-  cat >"$file.new-$$" <<EOF
-#!/bin/sh
-# Bedit transparent editor shim
-set -eu
-BEDIT_EDITOR_ALIAS='$editor'
-BEDIT_SHIM_DIR='$BIN'
-export BEDIT_EDITOR_ALIAS BEDIT_SHIM_DIR
-exec '$LIBEXEC/current/$wrapper-rust' "\$@"
-EOF
-  chmod 755 "$file.new-$$"
-  mv -f "$file.new-$$" "$file"
-}
-
-printf '%s\n' "$EDITOR_ROWS" | while read -r editor wrapper; do
-  if [ "$MODE" = transparent ]; then install_transparent "$editor" "$wrapper"; else restore_or_remove "$BIN/$editor"; fi
-done
-
-write_config() {
-  validate_directory_topology "$CONFIG_DIR"
-  validate_destination "$CONFIG"
-  if [ ! -d "$CONFIG_DIR" ]; then mkdir -p "$CONFIG_DIR"; chmod 755 "$CONFIG_DIR"; fi
-  temp="$CONFIG_DIR/.config.toml.$$"
-  trap 'rm -f "$temp"' EXIT HUP INT TERM
-  if [ -f "$CONFIG" ]; then
-    awk -v policy="$SUDO_HISTORY" '
-      BEGIN { written = 0 }
-      /^[[:space:]]*sudo_history[[:space:]]*=/ {
-        if (!written) { print "sudo_history = \"" policy "\""; written = 1 }
-        next
-      }
-      { print }
-      END { if (!written) print "sudo_history = \"" policy "\"" }
-    ' "$CONFIG" >"$temp"
-  else
-    printf 'sudo_history = "%s"\n' "$SUDO_HISTORY" >"$temp"
-  fi
-  chmod 644 "$temp"
-  if [ ! -f "$CONFIG" ] || ! cmp -s "$temp" "$CONFIG"; then
-    if [ -f "$CONFIG" ]; then cp -p "$CONFIG" "$CONFIG.previous"; fi
-    mv "$temp" "$CONFIG"
-  else
-    rm -f "$temp"
-  fi
-  chmod 644 "$CONFIG"
-  trap - EXIT HUP INT TERM
-}
-
-if [ "$SCOPE" = system ] || [ -n "${BEDIT_CONFIG_DIR-}" ]; then
-  write_config
-else
+if [ "$SCOPE" = user ] && [ -z "${BEDIT_CONFIG_DIR-}" ]; then
   echo 'User install does not change machine sudo policy; root-and-user mirroring remains the runtime default unless an administrator sets /etc/bedit/config.toml.'
 fi
 

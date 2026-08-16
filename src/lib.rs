@@ -2,6 +2,8 @@ pub mod cli;
 pub mod config;
 pub mod editor;
 pub mod identity;
+#[cfg(target_os = "linux")]
+pub mod installer;
 pub mod mutation;
 pub mod paths;
 pub mod store;

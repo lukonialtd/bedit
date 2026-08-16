@@ -1,6 +1,23 @@
 fn main() {
     use std::io::IsTerminal;
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--trusted-install-helper")
+    ) {
+        #[cfg(target_os = "linux")]
+        if let Err(error) = bedit::installer::main(&args[1..]) {
+            eprintln!("bedit: trusted installer helper failed: {error}");
+            std::process::exit(2);
+        } else {
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            eprintln!("bedit: secure installation is supported only on Linux");
+            std::process::exit(2);
+        }
+    }
     if matches!(args.as_slice(), [arg] if arg == "--version" || arg == "-V") {
         println!("bedit {}", env!("CARGO_PKG_VERSION"));
         return;

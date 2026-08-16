@@ -12,6 +12,7 @@ make_payload() {
   for name in $NAMES; do
     cat >"$dir/$name-rust" <<EOF
 #!/bin/sh
+case \${1-} in --trusted-install-helper) exec '$ROOT/target/release/bedit-rust' "\$@";; esac
 case \${1-} in --version|-V) echo 'bedit 0.1.0'; exit 0;; esac
 case \${1-} in --editor-registry) printf '%s\n' 'vi bvi' 'vim bvi' 'view bvi' 'ex bvi' 'rvim bvi' 'rview bvi' 'nvim bnvim' 'nano bnano' 'rnano bnano' 'pico bpico' 'emacs bemacs' 'emacs-nox bemacs' 'xemacs bemacs' 'ed bed' 'micro bvi' 'joe bvi' 'jstar bvi' 'jed bvi' 'mcedit bvi'; exit 0;; esac
 if [ -n "\${BEDIT_EDITOR_ALIAS-}" ]; then
