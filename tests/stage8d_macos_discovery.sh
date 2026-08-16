@@ -112,12 +112,16 @@ child = pexpect.spawn(cmd, ['-I', '-F', '--nohelp', 'a.txt'], cwd=os.environ['WO
 child.expect('GNU nano')
 deadline = time.time() + 20
 marker = os.path.join(os.environ['BASE_ENV'], 'discovered')
-opened = 0
 while time.time() < deadline and not os.path.exists(marker):
     child.sendcontrol('r')
     child.send('b.txt\r')
     child.expect(r'\[ Read [0-9]+ lines \]')
-    opened += 1
+    sample_deadline = min(deadline, time.time() + 0.5)
+    while time.time() < sample_deadline and not os.path.exists(marker):
+        time.sleep(0.05)
+    if not os.path.exists(marker):
+        child.sendcontrol('x')
+        child.expect('GNU nano')
 if not os.path.exists(marker):
     raise SystemExit('watcher did not baseline Nano b.txt')
 child.sendcontrol('k')
@@ -125,7 +129,7 @@ child.send('dynamic mac nano\n')
 child.sendcontrol('o')
 child.send('\r')
 child.expect(r'\[ Wrote [0-9]+ lines \]')
-for _ in range(opened + 1):
+for _ in range(2):
     child.sendcontrol('x')
 child.expect(pexpect.EOF)
 child.close()
