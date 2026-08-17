@@ -86,7 +86,14 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ "$(uname -s)" != Linux ]; then
+if [ -x /usr/bin/uname ]; then
+  BEDIT_UNAME=/usr/bin/uname
+elif [ -x /bin/uname ]; then
+  BEDIT_UNAME=/bin/uname
+else
+  die 'cannot determine platform securely'
+fi
+if [ "$("$BEDIT_UNAME" -s)" != Linux ]; then
   die 'secure installation is supported only on Linux'
 fi
 
