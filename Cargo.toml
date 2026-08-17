@@ -3,7 +3,7 @@ name = "bedit"
 version = "0.1.0"
 edition = "2021"
 description = "Rust revision-backed editor wrappers and repository CLI"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [lib]
 name = "bedit"

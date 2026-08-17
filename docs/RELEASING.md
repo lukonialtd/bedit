@@ -51,8 +51,9 @@ Actions enabled plus its declared `contents: write`, `id-token: write`, and
 
 ## Temporary private-repository attestation exception
 
-Bedit remains a user-owned private repository while its licence decision is
-pending. GitHub does not persist artifact attestations for user-owned private
+Bedit remains a user-owned private repository. It is licensed under the GNU
+General Public License v3.0 or later (`GPL-3.0-or-later`). GitHub does not
+persist artifact attestations for user-owned private
 repositories on the current account plan. A release from exactly that repository
 class therefore records a visible workflow warning and release-note disclosure,
 then may publish without an attestation after every normal release gate and

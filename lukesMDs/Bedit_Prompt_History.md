@@ -422,3 +422,22 @@ migration. It is intentionally not a verbatim conversation transcript.
     every release/security/concurrency gate, require attestation everywhere it
     is supported, document non-equivalence clearly, push one policy-only commit,
     run fresh exact-HEAD CI and a non-publishing RC, and leave `v0.1.0` untouched.
+
+63. Cut the private-repository v0.1.0 release only from exact policy-reviewed
+    commit `c5af8db`: replace only the unpublished tag, require every release,
+    concurrency, native-build, checksum, install, and macOS boundary gate,
+    activate only the documented private-user attestation exception, verify all
+    published assets independently, and stop without retry or repair on failure.
+
+64. After v0.1.0 release work is complete and the repository is clean, perform
+    one TDD-driven post-release TUI pass adding explicit Timeline, Repos/Files,
+    and Search tabs; a shared persistent Diff context with the missing-hunk bug
+    fixed; a bounded non-blocking animated BEDIT header; responsive layouts and
+    preserved navigation/popup behavior; and comprehensive automated/manual
+    acceptance, without touching repository, sudo, trusted-FD, installer, or
+    editor-wrapper architecture and without pushing or releasing.
+
+65. Replace Bedit's former project licence with GPL-3.0-or-later using the full
+    official GPLv3 text; update project manifests and documentation without
+    changing third-party notices, run Rust formatting/tests/Clippy and metadata
+    verification, then commit the complete project update and push `main`.

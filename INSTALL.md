@@ -45,3 +45,8 @@ sudo sh -c 'command -v vi'
 Absolute editor paths and custom sudo policies can bypass Bedit. Use named
 commands explicitly or adjust administrator-controlled PATH policy after local
 review.
+
+## License
+
+Bedit is licensed under the GNU General Public License v3.0 or later
+(GPL-3.0-or-later). The complete licence text is included in `LICENSE`.

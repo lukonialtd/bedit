@@ -148,3 +148,8 @@ not claimed while trusted-FD mutation is unavailable. macOS CI validates
 library-level history presentation, native metadata commands, and explicit fail-closed
 installation/mutation errors. System installation and `root_and_user`
 mirroring remain unsupported; artifact creation does not expand that claim.
+
+LICENSE
+
+Bedit is licensed under the GNU General Public License v3.0 or later
+(GPL-3.0-or-later). See LICENSE for the complete licence text.
