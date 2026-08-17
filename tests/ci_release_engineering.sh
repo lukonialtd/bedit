@@ -88,9 +88,53 @@ grep -F 'contents: read' "$RC" >/dev/null || fail 'release-candidate is not read
 grep -F "tags: ['v*.*.*']" "$RELEASE" >/dev/null || fail 'version-tag trigger missing'
 grep -F 'contents: write' "$RELEASE" >/dev/null || fail 'release contents permission missing'
 grep -F 'id-token: write' "$RELEASE" >/dev/null || fail 'release attestation permission missing'
+grep -F 'attestations: write' "$RELEASE" >/dev/null || fail 'release attestation storage permission missing'
 grep -F 'check-tag' "$RELEASE" >/dev/null || fail 'release does not validate tag/version'
 grep -F 'verify-dist' "$RELEASE" >/dev/null || fail 'release does not fail closed on artifacts'
 grep -F 'gh release create' "$RELEASE" >/dev/null || fail 'explicit release publication step missing'
+
+# Publication is gated by keyless GitHub/Sigstore SLSA build provenance for
+# exactly the files uploaded to the release. The generic actions/attest action
+# requires a caller-supplied predicate and must not be used as a provenance
+# shortcut.
+python3 - "$RELEASE" <<'PY'
+from pathlib import Path
+import sys
+
+workflow = Path(sys.argv[1]).read_text(encoding='utf-8')
+approved_action = 'uses: actions/attest-build-provenance@v3'
+if approved_action not in workflow:
+    raise SystemExit('approved v3 build-provenance action missing')
+if 'uses: actions/attest@' in workflow:
+    raise SystemExit('generic attestation action cannot supply build provenance by itself')
+
+expected_subjects = {
+    'dist/bedit-linux-x86_64.tar.gz',
+    'dist/bedit-linux-aarch64.tar.gz',
+    'dist/bedit-macos-x86_64.tar.gz',
+    'dist/bedit-macos-arm64.tar.gz',
+    'dist/SHA256SUMS',
+}
+attest_start = workflow.index(approved_action)
+publish_start = workflow.index('gh release create')
+if attest_start >= publish_start:
+    raise SystemExit('release publication is not gated by successful provenance')
+attest_block = workflow[attest_start:publish_start]
+actual_subjects = {
+    line.strip()
+    for line in attest_block.splitlines()
+    if line.strip().startswith('dist/')
+}
+if actual_subjects != expected_subjects:
+    raise SystemExit(
+        f'provenance subject mismatch: expected {sorted(expected_subjects)!r}, '
+        f'got {sorted(actual_subjects)!r}'
+    )
+if 'subject-path:' not in attest_block:
+    raise SystemExit('build provenance must select release subjects by exact path')
+if '${{ secrets.' in attest_block or 'private-key' in attest_block:
+    raise SystemExit('release provenance must remain keyless and secret-free')
+PY
 
 # Workflows call repository scripts instead of duplicating package/checksum layout.
 grep -F 'scripts/package_release.py' "$BUILD" >/dev/null || fail 'shared packager not reused'

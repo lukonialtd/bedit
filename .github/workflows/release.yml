@@ -38,7 +38,7 @@ jobs:
           scripts/release_metadata.py verify-dist --dist dist
           (cd dist && sha256sum -c SHA256SUMS)
       - name: Create identity-backed build provenance
-        uses: actions/attest@v3
+        uses: actions/attest-build-provenance@v3
         with:
           subject-path: |
             dist/bedit-linux-x86_64.tar.gz

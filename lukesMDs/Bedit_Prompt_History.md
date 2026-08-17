@@ -396,3 +396,16 @@ migration. It is intentionally not a verbatim conversation transcript.
 
 58. Retry the pending sudo-dependent security validation, then continue the
     focused commit and exact-SHA hosted CI/non-publishing RC sequence if green.
+
+59. Execute the final v0.1.0 release only from exact concurrency-fixed commit
+    `ebf021b`; reconfirm exact-SHA CI/RC evidence and the unpublished failed
+    candidate tag, replace only `v0.1.0`, run the approved tag workflow, and
+    independently verify release artifacts, checksums, provenance, Linux
+    behavior, and the truthful macOS fail-closed boundary, stopping without a
+    retry or patch if any release gate fails.
+
+60. Fix only the v0.1.0 release provenance workflow failure by proving the
+    `actions/attest@v3` input mismatch contract-first, preserving keyless OIDC
+    provenance and exact artifact coverage, then push one focused workflow
+    commit and require exact-HEAD hosted CI plus a fresh non-publishing RC;
+    leave the current release tag and all product/security behavior unchanged.
