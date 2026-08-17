@@ -379,3 +379,20 @@ migration. It is intentionally not a verbatim conversation transcript.
 
 54. After refreshing the global sudo ticket, retry the pending sudo-dependent
     validation and continue the exact-candidate RC work.
+
+55. Refresh sudo once more and retry the final exact-candidate adversarial
+    matrix and privileged cleanup verification needed to close RC validation.
+
+56. Cut v0.1.0 only from frozen RC-green commit `e2a4c75`; after verifying the
+    unpublished stale tag and absence of a public release, replace only that
+    tag, run the approved tag-triggered workflow, verify all artifacts and
+    provenance, and stop without code changes on any release-gate failure.
+
+57. Investigate the release-blocking 32-writer `31 != 32` edit-record failure
+    root-cause-first, distinguish product from harness with deterministic
+    observability, fix only the proven cause TDD-first without weakening the
+    invariant, run 100 repetitions plus writer-count/security/product gates,
+    and leave `v0.1.0` unchanged pending a fresh non-publishing RC.
+
+58. Retry the pending sudo-dependent security validation, then continue the
+    focused commit and exact-SHA hosted CI/non-publishing RC sequence if green.

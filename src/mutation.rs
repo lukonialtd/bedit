@@ -6,7 +6,10 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NONCE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub struct CreatedRevision {
     pub number: u64,
@@ -536,10 +539,12 @@ fn timestamp(epoch: u64) -> String {
 }
 
 fn nonce() -> u128 {
-    SystemTime::now()
+    let clock = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_nanos()
+        .as_nanos() as u64 as u128;
+    let sequence = NONCE_SEQUENCE.fetch_add(1, Ordering::Relaxed) as u128;
+    (clock << 64) | sequence
 }
 
 #[cfg(test)]
@@ -547,7 +552,35 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::paths::record_path;
+    use std::collections::HashSet;
     use std::os::unix::fs::symlink;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn concurrent_scratch_nonces_are_unique() {
+        const THREADS: usize = 64;
+        const IDS_PER_THREAD: usize = 4_096;
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let workers = (0..THREADS)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    (0..IDS_PER_THREAD).map(|_| nonce()).collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>();
+        let ids = workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>();
+        let unique = ids.iter().copied().collect::<HashSet<_>>();
+        assert_eq!(
+            unique.len(),
+            ids.len(),
+            "concurrent scratch nonce collision"
+        );
+    }
 
     #[test]
     fn root_policy_history_can_distinguish_two_sudo_actors() {
@@ -773,56 +806,84 @@ mod tests {
         fs::remove_dir_all(base).unwrap();
     }
 
-    #[test]
-    fn concurrent_writers_publish_unique_complete_revisions() {
-        let base = std::env::temp_dir().join(format!("bedit-concurrent-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+    fn assert_concurrent_publications(writer_count: usize) {
+        let base = std::env::temp_dir().join(format!(
+            "bedit-concurrent-{}-{}",
+            std::process::id(),
+            nonce()
+        ));
         fs::create_dir_all(base.join("work")).unwrap();
         let path = base.join("work/shared.txt");
         let config = Config::load(base.join("store"), &base.join("missing"), &base).unwrap();
         let mut writers = Vec::new();
-        for value in 0..32 {
+        for value in 0..writer_count {
             let path = path.clone();
             let config = config.clone();
             writers.push(std::thread::spawn(move || {
                 let before = format!("before-{value}\n");
                 let content = format!("writer-{value}\n");
-                create_revision(
+                let result = create_revision(
                     &Store::new(config),
                     &path,
                     "vi",
                     before.as_bytes(),
                     content.as_bytes(),
-                )
-                .unwrap();
+                );
+                (value, result)
             }));
         }
+        let mut allocations = Vec::new();
         for writer in writers {
-            writer.join().unwrap();
+            let (value, result) = writer.join().unwrap();
+            let made = result.unwrap_or_else(|error| panic!("writer {value} failed: {error}"));
+            assert!(
+                !made.backup_only_fallback,
+                "writer {value} unexpectedly published a backup-only fallback as revision {}",
+                made.number
+            );
+            allocations.push((value, made.number));
         }
+        allocations.sort_by_key(|(_, number)| *number);
+        assert_eq!(
+            allocations
+                .iter()
+                .map(|(_, number)| *number)
+                .collect::<Vec<_>>(),
+            (1..=writer_count as u64).collect::<Vec<_>>()
+        );
         let store = Store::new(config);
         let revisions = store.revisions().unwrap();
-        assert_eq!(revisions.len(), 32);
+        assert_eq!(revisions.len(), writer_count);
         assert_eq!(
             revisions
                 .iter()
                 .map(|revision| revision.number)
                 .collect::<Vec<_>>(),
-            (1..=32).collect::<Vec<_>>()
+            (1..=writer_count as u64).collect::<Vec<_>>()
         );
         let mut contents = revisions
             .iter()
             .map(|revision| String::from_utf8(store.render(revision).unwrap()).unwrap())
             .collect::<Vec<_>>();
         contents.sort();
-        let mut expected = (0..32)
+        let mut expected = (0..writer_count)
             .map(|value| format!("writer-{value}\n"))
             .collect::<Vec<_>>();
         expected.sort();
         assert_eq!(contents, expected);
-        assert_eq!(fs::read_dir(&store.config().access).unwrap().count(), 32);
-        assert_eq!(fs::read_dir(&store.config().backups).unwrap().count(), 32);
-        assert_eq!(fs::read_dir(&store.config().edits).unwrap().count(), 32);
+        assert_eq!(
+            fs::read_dir(&store.config().access).unwrap().count(),
+            writer_count
+        );
+        assert_eq!(
+            fs::read_dir(&store.config().backups).unwrap().count(),
+            writer_count
+        );
+        assert_eq!(
+            fs::read_dir(&store.config().edits).unwrap().count(),
+            writer_count
+        );
+        assert_eq!(fs::read_dir(&store.config().actors).unwrap().count(), 0);
         for directory in [
             &store.config().root,
             &store.config().access,
@@ -835,6 +896,18 @@ mod tests {
             }));
         }
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn concurrent_writers_publish_unique_complete_revisions() {
+        assert_concurrent_publications(32);
+    }
+
+    #[test]
+    fn concurrent_publication_is_complete_across_writer_counts() {
+        for writer_count in [2, 4, 8, 16, 64] {
+            assert_concurrent_publications(writer_count);
+        }
     }
 
     #[test]
