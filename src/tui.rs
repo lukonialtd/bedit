@@ -14,6 +14,8 @@ const STARTUP_REVEAL: Duration = Duration::from_secs(6);
 const WAVE_DURATION: Duration = Duration::from_millis(1_800);
 const WAVE_FRAME: Duration = Duration::from_millis(60);
 const WAVE_INTERVAL: Duration = Duration::from_secs(60);
+const RAINBOW_BAND_WIDTH: usize = 14;
+const PREFERRED_SLOGAN_GAP: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainTab {
@@ -98,7 +100,7 @@ impl Default for DiffContext {
 struct HeaderSnapshot {
     slogan: &'static str,
     wave_active: bool,
-    wave_offset: usize,
+    wave_elapsed: Option<Duration>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -130,9 +132,7 @@ impl HeaderAnimationState {
         HeaderSnapshot {
             slogan,
             wave_active: wave_elapsed.is_some(),
-            wave_offset: wave_elapsed
-                .map(|value| (value.as_millis() / WAVE_FRAME.as_millis()) as usize)
-                .unwrap_or(0),
+            wave_elapsed,
         }
     }
 
@@ -1126,7 +1126,7 @@ fn header_height(class: LayoutClass) -> u16 {
     }
 }
 
-fn rainbow_colour(column: usize, offset: usize) -> ratatui::style::Color {
+fn rainbow_colour(relative: usize) -> ratatui::style::Color {
     use ratatui::style::Color;
     const PALETTE: [Color; 7] = [
         Color::Red,
@@ -1137,7 +1137,52 @@ fn rainbow_colour(column: usize, offset: usize) -> ratatui::style::Color {
         Color::Blue,
         Color::Magenta,
     ];
-    PALETTE[(column + offset) % PALETTE.len()]
+    PALETTE[relative % PALETTE.len()]
+}
+
+fn rainbow_band_left(width: usize, elapsed: Duration) -> isize {
+    let distance = elapsed.as_millis().min(WAVE_DURATION.as_millis()) as usize
+        * (width + RAINBOW_BAND_WIDTH)
+        / WAVE_DURATION.as_millis() as usize;
+    distance as isize - RAINBOW_BAND_WIDTH as isize
+}
+
+fn header_colour(
+    column: usize,
+    width: usize,
+    wave_elapsed: Option<Duration>,
+    static_colour: ratatui::style::Color,
+) -> ratatui::style::Color {
+    let Some(elapsed) = wave_elapsed.filter(|elapsed| *elapsed < WAVE_DURATION) else {
+        return static_colour;
+    };
+    let relative = column as isize - rainbow_band_left(width, elapsed);
+    if (0..RAINBOW_BAND_WIDTH as isize).contains(&relative) {
+        rainbow_colour(relative as usize)
+    } else {
+        static_colour
+    }
+}
+
+fn slogan_gap(width: usize, logo_width: usize, slogan_width: usize) -> usize {
+    if width >= logo_width + PREFERRED_SLOGAN_GAP + slogan_width {
+        PREFERRED_SLOGAN_GAP
+    } else {
+        width
+            .saturating_sub(logo_width + slogan_width)
+            .min(PREFERRED_SLOGAN_GAP)
+    }
+}
+
+#[cfg(test)]
+fn rainbow_columns(width: usize, elapsed: Duration) -> Vec<usize> {
+    let left = rainbow_band_left(width, elapsed);
+    (0..width)
+        .filter(|column| {
+            let relative = *column as isize - left;
+            elapsed < WAVE_DURATION && (0..RAINBOW_BAND_WIDTH as isize).contains(&relative)
+        })
+        .collect()
 }
 
 fn style_diff_line(line: &str) -> ratatui::style::Style {
@@ -1766,29 +1811,34 @@ fn render_header(
         let row = rows.get(row_index).copied().unwrap_or("");
         let mut spans = Vec::new();
         for (column, character) in row.chars().enumerate() {
-            let colour = if snapshot.wave_active {
-                rainbow_colour(column, snapshot.wave_offset)
-            } else {
-                Color::Cyan
-            };
+            let colour = header_colour(
+                column,
+                usize::from(area.width),
+                snapshot.wave_elapsed,
+                Color::Cyan,
+            );
             spans.push(Span::styled(
                 character.to_string(),
                 Style::default().fg(colour).add_modifier(Modifier::BOLD),
             ));
         }
         if row_index == 2 && !snapshot.slogan.is_empty() {
-            let available = usize::from(area.width).saturating_sub(logo_width + 1);
+            let slogan_width = snapshot.slogan.chars().count();
+            let gap = slogan_gap(usize::from(area.width), logo_width, slogan_width);
+            let padding = logo_width.saturating_sub(row.chars().count()) + gap;
+            let available = usize::from(area.width).saturating_sub(logo_width + gap);
             if available > 0 {
-                spans.push(Span::raw(" "));
+                spans.push(Span::raw(" ".repeat(padding)));
                 for (index, character) in fit(snapshot.slogan.to_owned(), available)
                     .chars()
                     .enumerate()
                 {
-                    let colour = if snapshot.wave_active {
-                        rainbow_colour(logo_width + 1 + index, snapshot.wave_offset)
-                    } else {
-                        Color::Black
-                    };
+                    let colour = header_colour(
+                        logo_width + gap + index,
+                        usize::from(area.width),
+                        snapshot.wave_elapsed,
+                        Color::Black,
+                    );
                     spans.push(Span::styled(
                         character.to_string(),
                         Style::default().fg(colour),
@@ -2749,19 +2799,73 @@ mod tests {
     }
 
     #[test]
-    fn rainbow_colour_and_offset_are_column_deterministic() {
+    fn rainbow_band_progress_is_frame_deterministic() {
         let animation = HeaderAnimationState;
         let first = animation.snapshot(Duration::from_millis(6_060));
         let second = animation.snapshot(Duration::from_millis(6_120));
-        assert_eq!(first.wave_offset + 1, second.wave_offset);
+        assert_eq!(first.wave_elapsed, Some(Duration::from_millis(60)));
+        assert_eq!(second.wave_elapsed, Some(Duration::from_millis(120)));
+        assert!(
+            rainbow_band_left(100, first.wave_elapsed.unwrap())
+                < rainbow_band_left(100, second.wave_elapsed.unwrap())
+        );
+        assert_ne!(rainbow_colour(0), rainbow_colour(1));
+    }
+
+    #[test]
+    fn travelling_rainbow_is_a_bounded_left_to_right_band() {
+        use ratatui::style::Color;
+        let width = 100;
+        let early = Duration::from_millis(180);
+        let middle = Duration::from_millis(900);
+        let late = Duration::from_millis(1_620);
+
+        let early_columns = rainbow_columns(width, early);
+        let middle_columns = rainbow_columns(width, middle);
+        let late_columns = rainbow_columns(width, late);
+        assert!(!early_columns.is_empty());
+        assert!(early_columns.len() <= RAINBOW_BAND_WIDTH);
+        assert!(middle_columns.len() <= RAINBOW_BAND_WIDTH);
+        assert!(late_columns.len() <= RAINBOW_BAND_WIDTH);
+        assert!(early_columns.iter().max() < middle_columns.iter().min());
+        assert!(middle_columns.iter().max() < late_columns.iter().min());
+
+        let middle_left = *middle_columns.iter().min().unwrap();
+        let middle_right = *middle_columns.iter().max().unwrap();
+        assert_eq!(
+            header_colour(0, width, Some(middle), Color::Cyan),
+            Color::Cyan
+        );
         assert_ne!(
-            rainbow_colour(0, first.wave_offset),
-            rainbow_colour(1, first.wave_offset)
+            header_colour(middle_left, width, Some(middle), Color::Cyan),
+            Color::Cyan
         );
         assert_eq!(
-            rainbow_colour(0, first.wave_offset + 1),
-            rainbow_colour(1, first.wave_offset)
+            header_colour(middle_right + 1, width, Some(middle), Color::Cyan),
+            Color::Cyan
         );
+        assert_eq!(header_colour(99, width, None, Color::Black), Color::Black);
+        assert!(rainbow_columns(width, WAVE_DURATION).is_empty());
+    }
+
+    #[test]
+    fn wide_slogan_uses_twelve_columns_and_narrow_spacing_never_overflows() {
+        assert_eq!(slogan_gap(110, 36, 18), 12);
+        for width in [42, 60, 69] {
+            let gap = slogan_gap(width, 40, 18);
+            assert!(40 + gap <= width);
+            assert!(gap <= 12);
+        }
+    }
+
+    #[test]
+    fn periodic_wave_keeps_revealed_slogan_and_uses_same_progress() {
+        let animation = HeaderAnimationState;
+        let initial = animation.snapshot(Duration::from_millis(6_600));
+        let periodic = animation.snapshot(Duration::from_millis(68_400));
+        assert_eq!(initial.slogan, "BACKUPS SAVE LIVES");
+        assert_eq!(periodic.slogan, "BACKUPS SAVE LIVES");
+        assert_eq!(initial.wave_elapsed, periodic.wave_elapsed);
     }
 
     #[test]
@@ -3042,12 +3146,21 @@ mod tests {
                     .all(|(offset, symbol)| buffer[(*start + offset as u16, 2)].symbol() == symbol)
             })
             .unwrap();
+        assert_eq!(slogan_x, 36 + PREFERRED_SLOGAN_GAP as u16);
         assert!((slogan_x..slogan_x + 18).all(|x| buffer[(x, 2)].fg == Color::Black));
         terminal
-            .draw(|frame| draw_at(frame, &app, Duration::from_millis(6_500)))
+            .draw(|frame| draw_at(frame, &app, Duration::from_millis(6_900)))
             .unwrap();
         assert!((slogan_x..slogan_x + 18)
             .any(|x| terminal.backend().buffer()[(x, 2)].fg != Color::Black));
+        for (width, height) in [(110, 30), (60, 20), (42, 16)] {
+            let backend = ratatui::backend::TestBackend::new(width, height);
+            let mut resized = ratatui::Terminal::new(backend).unwrap();
+            resized
+                .draw(|frame| draw_at(frame, &app, Duration::from_millis(6_900)))
+                .unwrap();
+            assert!((0..width).all(|x| resized.backend().buffer()[(x, 5)].symbol() == " "));
+        }
         fs::remove_dir_all(base).unwrap();
     }
 
