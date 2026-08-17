@@ -15,17 +15,17 @@ payload, manpage, machine-config, backup, upgrade, and uninstall mutations.
 ## TrustedDir API
 
 The Linux implementation exposes only an owned `TrustedDir` and narrow
-operations:
+operations (the names below match the current Rust API):
 
-- `open_root()` and `open_beneath(relative_components, owner)`
-- `open_or_create_dir(component, mode, owner)`
-- `open_regular(component, access, owner)`
-- `create_regular_exclusive(component, mode)`
-- `open_lock(component)`
-- `rename_noreplace(source_dir, source, destination)`
-- `rename_replace_owned(source_dir, source, destination, ownership_proof)`
-- `symlink(component, target)`
-- `unlink_regular(component)` and `unlink_empty_dir(component)`
+- `open_absolute(path)` and `open_or_create_absolute(path, mode)`
+- `child_dir(component)` and `child_dir_create(component, mode)`
+- `descendant_dir_create(relative_components, mode)`
+- `open_regular(component, writable)` and `open_source_regular(component)`
+- `create_file(component, mode)` and `open_or_create_regular(component, mode)`
+- `write_noreplace(component, data, mode)` and `write_replace(component, data, mode)`
+- `rename_noreplace(source, destination)` and `rename_replace(source, destination)`
+- `symlink_noreplace(component, target)` and `symlink_replace(component, staging, target)`
+- `unlink_file(component)` and `remove_empty_dir(component)`
 - `entries()` and `stat_nofollow(component)`
 - `fsync()`
 
@@ -64,12 +64,15 @@ directory and never traverses a symlink.
 
 Unit-only checkpoints swap installer `bin`, installer `libexec`, and uninstall
 `bin` paths after descriptor acquisition. Foundation tests also swap record and
-lock paths and pre-place malicious staging, final, and lock symlinks. Each
-operation remains attached to its original inode or fails closed, with an
-independent victim sentinel asserted unchanged.
+lock paths and pre-place malicious staging, final, and lock symlinks. The real
+sudo matrix deterministically repeats child-path, lock, staging, and final-name
+attacks against the permanently unprivileged mirror publisher for both invoking
+users. Each operation remains attached to its original inode or fails closed,
+with an independent victim sentinel asserted unchanged.
 
-The checkpoints are compiled only into Rust unit-test builds and expose no
-environment-controlled path. Linux uses `openat2` resolution constraints and
-`renameat2(RENAME_NOREPLACE)`. Non-Linux builds use an explicit unsupported
-trusted-filesystem backend, so repository mutation and installation fail closed
-until an equivalent descriptor-confined implementation exists.
+Installer checkpoints are compiled only into Rust unit-test builds. The two
+sudo-matrix checkpoints are debug-only, require `BEDIT_TESTING=1`, and are
+verified absent from release binaries. Linux uses `openat2` resolution
+constraints and `renameat2(RENAME_NOREPLACE)`. Non-Linux builds use an explicit
+unsupported trusted-filesystem backend, so repository mutation and installation
+fail closed until an equivalent descriptor-confined implementation exists.

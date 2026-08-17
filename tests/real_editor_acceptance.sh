@@ -40,6 +40,7 @@ run_gate vi "$ROOT/tests/real_vim_dynamic_session.sh"
 run_gate nvim "$ROOT/tests/real_nvim_human_session.sh"
 run_gate nano "$ROOT/tests/real_nano_human_session.sh"
 run_gate emacs "$ROOT/tests/real_emacs_human_session.sh"
+# shellcheck disable=SC2016 # positional parameters expand inside the child shell
 run_gate ed sh -c '[ -x /usr/bin/ed ] || exit 77; printf "before\n" >"$1/a.txt"; printf "1c\nafter ed\n.\nw\nq\n" | HOME="$1" BEDIT_HOME="$1/store" BEDIT_EDITOR=/usr/bin/ed "$2/target/debug/bed-rust" "$1/a.txt" >/dev/null; test "$(find "$1/store/access" -type f | wc -l)" -eq 1' sh "$GATE_TMP/ed" "$ROOT"
 run_gate busybox busybox_gate
 run_gate installed "$ROOT/tests/installed_product_editor_acceptance.sh"

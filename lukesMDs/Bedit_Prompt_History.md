@@ -347,3 +347,9 @@ migration. It is intentionally not a verbatim conversation transcript.
     repository and installer/uninstaller conversion, deterministic race tests,
     real bedit/faf sudo attacks, and all final product/security gates while
     retaining the functionality and release freeze.
+
+49. After refreshing the global sudo ticket, rerun the complete real-account
+    adversarial sudo matrix and cleanup checks, finish all remaining gates,
+    commit only required security fixes, and create a fresh clean-HEAD review
+    archive with its SHA256; continue to prohibit RC, release, push, and IDE or
+    Timeline work.

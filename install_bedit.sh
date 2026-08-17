@@ -13,8 +13,6 @@ UNINSTALL=0
 PURGE_CONFIG=0
 PATH_UPDATE=ask
 COPY=1
-NAMES='bedit bed bvi bnvim bnano bpico bemacs'
-LEGACY_EDITORS='vi nvim nano pico emacs ed'
 
 usage() {
   cat <<'EOF'
@@ -49,6 +47,7 @@ validate_directory_topology() {
   topology_cursor=
   old_ifs=$IFS; IFS=/
   set -f
+  # shellcheck disable=SC2086 # intentional slash splitting with globbing disabled
   set -- $topology_path
   set +f
   IFS=$old_ifs
@@ -152,9 +151,7 @@ if [ "$SCOPE" = system ] && [ -z "$DESTDIR" ] && [ "$(id -u)" -ne 0 ]; then
   die 'system installation must run as root (for example, with sudo)'
 fi
 
-BIN="$DESTDIR$PREFIX/bin"
 LIBEXEC="$DESTDIR$PREFIX/libexec/bedit"
-MAN="$DESTDIR$PREFIX/share/man/man1"
 CONFIG_DIR=${BEDIT_CONFIG_DIR:-"$DESTDIR/etc/bedit"}
 CONFIG="$CONFIG_DIR/config.toml"
 

@@ -273,7 +273,7 @@ impl Repository {
         let dirs = child_for_config(&root, &config.root, &config.dirs)?;
         let tags = child_for_config(&root, &config.root, &config.tags)?;
         let actors = child_for_config(&root, &config.root, &config.actors)?;
-        Ok(Self {
+        let repository = Self {
             root,
             access,
             backups,
@@ -288,7 +288,9 @@ impl Repository {
             },
             actor: config.actor.clone(),
             history_owner: config.history_owner.clone(),
-        })
+        };
+        repository_open_checkpoint(&config.root)?;
+        Ok(repository)
     }
 
     fn lock(&self) -> io::Result<RepositoryLock> {
@@ -489,7 +491,38 @@ fn generate_diff(path: &Path, baseline: &[u8], represented: &[u8]) -> io::Result
 }
 
 fn staging_name(kind: &str) -> String {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BEDIT_TESTING").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && std::env::var("BEDIT_TEST_STAGING_KIND").as_deref() == Ok(kind)
+    {
+        if let Ok(name) = std::env::var("BEDIT_TEST_STAGING_NAME") {
+            if !name.is_empty() && !matches!(name.as_str(), "." | "..") && !name.contains('/') {
+                return name;
+            }
+        }
+    }
     format!(".bedit-{kind}-{}-{}", std::process::id(), nonce())
+}
+
+fn repository_open_checkpoint(_root: &Path) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BEDIT_TESTING").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        if std::env::var_os("BEDIT_TEST_REPOSITORY_OPEN_MATCH").as_deref()
+            != Some(_root.as_os_str())
+        {
+            return Ok(());
+        }
+        if let (Some(marker), Some(release)) = (
+            std::env::var_os("BEDIT_TEST_REPOSITORY_OPEN_MARKER"),
+            std::env::var_os("BEDIT_TEST_REPOSITORY_OPEN_CONTINUE"),
+        ) {
+            fs::write(&marker, b"opened\n")?;
+            while !Path::new(&release).exists() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn timestamp(epoch: u64) -> String {
