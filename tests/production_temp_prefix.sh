@@ -18,7 +18,7 @@ HOME="$HOME_DIR" PATH=/usr/bin:/bin "$ROOT/install_bedit.sh" --non-interactive \
 printf q | timeout 8 script -qec \
   "stty rows 24 cols 80; cd '$TMP/work'; HOME='$HOME_DIR' BEDIT_HOME='$STORE' TERM=xterm-256color '$PREFIX/bin/bedit'" \
   "$TMP/tui.typescript" >/dev/null
-grep -F Bedit "$TMP/tui.typescript" >/dev/null || fail 'installed TUI boundary'
+grep -F BEDIT "$TMP/tui.typescript" >/dev/null || fail 'installed TUI boundary'
 
 # Transparent vi reaches the real vi and publishes through the shared wrapper.
 printf 'before\n' >"$TMP/work/vi.txt"
