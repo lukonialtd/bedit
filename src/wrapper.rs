@@ -643,6 +643,7 @@ fn poll_track(
     if !final_flush && track.observed.as_ref() == Some(&first) {
         return Ok(());
     }
+    trace_session(track, "observed", &first);
     let current = if final_flush {
         first
     } else {
@@ -651,13 +652,14 @@ fn poll_track(
             return Ok(());
         };
         if second != first {
-            track.observed = Some(second);
+            trace_session(track, "unstable", &second);
             return Ok(());
         }
         second
     };
     track.observed = Some(current.clone());
     if current != track.baseline {
+        trace_session(track, "publish-start", &current);
         let diff = diff_tail(store, track, &current);
         let created =
             mutation::create_revision(store, &track.path, editor, &track.baseline, &current)?;
@@ -669,9 +671,35 @@ fn poll_track(
             created.mirror_warning,
         );
         track.baseline = current;
+        trace_session(track, "publish-complete", &track.baseline);
     }
     Ok(())
 }
+
+#[cfg(debug_assertions)]
+fn trace_session(track: &Track, event: &str, content: &[u8]) {
+    let Some(path) = env::var_os("BEDIT_SESSION_TRACE") else {
+        return;
+    };
+    use std::hash::{Hash, Hasher};
+    use std::io::Write;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    content.hash(&mut hasher);
+    if let Ok(mut trace) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(
+            trace,
+            "pid={} event={} path={} len={} hash={:016x}",
+            std::process::id(),
+            event,
+            track.path.display(),
+            content.len(),
+            hasher.finish()
+        );
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn trace_session(_track: &Track, _event: &str, _content: &[u8]) {}
 
 fn diff_tail(store: &Store, track: &Track, current: &[u8]) -> String {
     let root = &store.config().root;
@@ -1747,6 +1775,121 @@ mod tests {
         );
         assert!(root_revisions.iter().all(|r| r.actor == "faf"));
         assert!(mirror_revisions.iter().all(|r| r.actor == "faf"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn changed_save_states_publish_once_and_final_flush_is_idempotent() {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let base = env::temp_dir().join(format!(
+            "bedit-save-semantics-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/demo.txt");
+        fs::write(&path, "original\n").unwrap();
+        let store = discovery_store(&base);
+        let mut track = Track {
+            path: path.clone(),
+            leaf: "demo.txt".into(),
+            baseline: b"original\n".to_vec(),
+            observed: Some(b"original\n".to_vec()),
+        };
+        let mut results = SessionResults::default();
+
+        for (expected, content) in [(1, "one\n"), (2, "two\n"), (3, "three\n")] {
+            fs::write(&path, content).unwrap();
+            poll_track(
+                &store,
+                &mut track,
+                "vim",
+                true,
+                Duration::ZERO,
+                &mut results,
+            )
+            .unwrap();
+            assert_eq!(store.revisions().unwrap().len(), expected);
+        }
+
+        // A no-op save and the wrapper's exit flush observe the same state and
+        // therefore must not publish duplicates.
+        poll_track(
+            &store,
+            &mut track,
+            "vim",
+            true,
+            Duration::ZERO,
+            &mut results,
+        )
+        .unwrap();
+        poll_track(
+            &store,
+            &mut track,
+            "vim",
+            true,
+            Duration::ZERO,
+            &mut results,
+        )
+        .unwrap();
+        assert_eq!(store.revisions().unwrap().len(), 3);
+        assert_eq!(results.files[&path].revisions, 3);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn truncate_then_write_is_deferred_without_losing_completed_state() {
+        let base = env::temp_dir().join(format!(
+            "bedit-unstable-save-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/demo.txt");
+        fs::write(&path, "before\n").unwrap();
+        let store = discovery_store(&base);
+        let mut track = Track {
+            path: path.clone(),
+            leaf: "demo.txt".into(),
+            baseline: b"before\n".to_vec(),
+            observed: Some(b"before\n".to_vec()),
+        };
+        let mut results = SessionResults::default();
+
+        fs::write(&path, b"").unwrap();
+        let writer_path = path.clone();
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(10));
+            fs::write(writer_path, "after\n").unwrap();
+        });
+        poll_track(
+            &store,
+            &mut track,
+            "vim",
+            false,
+            Duration::from_millis(50),
+            &mut results,
+        )
+        .unwrap();
+        writer.join().unwrap();
+        assert!(store.revisions().unwrap().is_empty());
+
+        poll_track(
+            &store,
+            &mut track,
+            "vim",
+            false,
+            Duration::ZERO,
+            &mut results,
+        )
+        .unwrap();
+        assert_eq!(store.revisions().unwrap().len(), 1);
+        assert_eq!(
+            store.render(&store.revisions().unwrap()[0]).unwrap(),
+            b"after\n"
+        );
         fs::remove_dir_all(base).unwrap();
     }
 }

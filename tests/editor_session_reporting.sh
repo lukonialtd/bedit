@@ -2,19 +2,30 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-BVI="$ROOT/target/debug/bvi-rust"
-CLI="$ROOT/target/debug/bedit-rust"
+BVI=${BEDIT_SESSION_BVI:-"$ROOT/target/debug/bvi-rust"}
+CLI=${BEDIT_SESSION_CLI:-"$ROOT/target/debug/bedit-rust"}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bedit-session-report.XXXXXX")
-trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT HUP INT TERM
+cleanup() {
+  status=$?
+  if [ "${BEDIT_KEEP_SESSION_REPORT_TMP:-0}" = 1 ] && [ "$status" -ne 0 ]; then
+    echo "[session-report][DIAGNOSTIC] preserved $TMP" >&2
+  else
+    chmod -R u+w "$TMP" 2>/dev/null || true
+    rm -rf "$TMP"
+  fi
+  return "$status"
+}
+trap cleanup EXIT HUP INT TERM
 fail() { echo "[session-report][FAIL] $*" >&2; exit 1; }
-count() { find "$1/access" -type f -name "*::_::$2::_::*::_::a" 2>/dev/null | wc -l; }
+count() { find "$1/dirs" -type l -name "$2::_::*::_::a" 2>/dev/null | wc -l; }
 wait_for() { file=$1; tries=0; while [ ! -e "$file" ] && [ "$tries" -lt 300 ]; do sleep 0.01; tries=$((tries + 1)); done; [ -e "$file" ] || fail "timed out waiting for $file"; }
 wait_count() {
   store=$1; leaf=$2; expected=$3; tries=0
-  while [ "$(count "$store" "$leaf")" -ne "$expected" ] && [ "$tries" -lt 1000 ]; do
-    sleep 0.01; tries=$((tries + 1))
-  done
   actual=$(count "$store" "$leaf")
+  while [ "$actual" -lt "$expected" ] && [ "$tries" -lt 1000 ]; do
+    sleep 0.01; tries=$((tries + 1))
+    actual=$(count "$store" "$leaf")
+  done
   [ "$actual" -eq "$expected" ] || fail "save $expected was not published (found $actual)"
 }
 
@@ -122,14 +133,16 @@ fi
 
 # A bounded real Vim PTY boundary reproduces three human-paced :w operations.
 # The transcript is inspected while Vim is still alive, not only after exit.
-if command -v vim >/dev/null && command -v python3 >/dev/null && python3 -c 'import pexpect' 2>/dev/null; then
+REAL_VIM=${BEDIT_REAL_VIM:-/usr/bin/vim}
+if [ -x "$REAL_VIM" ] && command -v python3 >/dev/null && python3 -c 'import pexpect' 2>/dev/null; then
   BASE="$TMP/real-vim"; mkdir -p "$BASE/work" "$BASE/store" "$BASE/home"; printf 'original\n' >"$BASE/work/demo.txt"
-  ROOT_ENV="$ROOT" BASE_ENV="$BASE" timeout --foreground --signal=TERM --kill-after=2 20 python3 - <<'PY'
+  [ "$(count "$BASE/store" demo.txt)" -eq 0 ] || fail 'real Vim history was not empty at start'
+  ROOT_ENV="$ROOT" BASE_ENV="$BASE" REAL_VIM_ENV="$REAL_VIM" timeout --foreground --signal=TERM --kill-after=2 20 python3 - <<'PY'
 import glob, os, pexpect, signal, time
 signal.alarm(17)
 root, base = os.environ['ROOT_ENV'], os.environ['BASE_ENV']
 env = os.environ.copy()
-env.update(HOME=base + '/home', BEDIT_HOME=base + '/store', BEDIT_EDITOR=os.popen('command -v vim').read().strip(), BEDIT_SPLASH_MS='0', BEDIT_POLL_SECS='0.005')
+env.update(HOME=base + '/home', BEDIT_HOME=base + '/store', BEDIT_EDITOR=os.environ['REAL_VIM_ENV'], BEDIT_SPLASH_MS='0', BEDIT_POLL_SECS='0.005')
 log_path = base + '/live.log'
 log = open(log_path, 'w', encoding='utf-8')
 child = pexpect.spawn(root + '/target/debug/bvi-rust', ['-N', '-u', 'NONE', '-i', 'NONE', '-n', 'demo.txt'], cwd=base + '/work', env=env, encoding='utf-8', timeout=8)
@@ -137,12 +150,24 @@ child.logfile_read = log
 time.sleep(.4)
 for expected, content in enumerate(('one', 'two', 'three'), 1):
     child.send('\x1bggcc' + content + '\x1b:w\r')
+    child.expect('written')
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         count = len(glob.glob(base + '/store/access/*::_::demo.txt::_::*::_::a'))
         if count >= expected: break
         time.sleep(.02)
-    if count != expected: raise SystemExit(f'expected revision {expected}, found {count}')
+    if count != expected:
+        records = sorted(glob.glob(base + '/store/access/*::_::demo.txt::_::*::_::a'))
+        rendered = []
+        for record in records:
+            fields = os.path.basename(record).split('::_::')
+            revision = fields[-2]
+            backup = glob.glob(base + '/store/backups/*::_::demo.txt::_::' + revision + '::_::b')
+            diff = glob.glob(base + '/store/edits/*::_::demo.txt::_::' + revision + '::_::d')
+            rendered.append((revision,
+                open(backup[0], 'rb').read() if backup else b'<missing>',
+                open(diff[0], 'rb').read() if diff else b'<missing>'))
+        raise SystemExit(f'expected revision {expected}, found {count}; records={rendered!r}')
     log.flush()
     live = open(log_path, encoding='utf-8', errors='replace').read()
     if 'revisions captured' in live or 'accessed and edited' in live or '\n--- ' in live:
