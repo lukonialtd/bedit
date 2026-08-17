@@ -53,3 +53,22 @@ impl TrustedDir {
         unsupported()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::TrustedDir;
+    use std::io::ErrorKind;
+    use std::path::Path;
+
+    #[test]
+    fn unsupported_operations_fail_closed() {
+        let error = TrustedDir::open_or_create_absolute(Path::new("/tmp/bedit"), 0o700)
+            .err()
+            .expect("non-Linux trusted mutation must fail");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            error.to_string(),
+            "trusted descriptor filesystem operations are currently supported only on Linux"
+        );
+    }
+}

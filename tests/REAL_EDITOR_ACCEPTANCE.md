@@ -11,15 +11,16 @@ Release confidence is divided into five non-interchangeable tiers:
 `tests/real_editor_acceptance.sh` is the Linux release-blocking tier 4/5 gate. In
 hosted Linux, vi/Vim, Neovim, Nano, GNU Emacs, ed, and BusyBox vi are mandatory;
 an absent mandatory binary is a failure, not a skip. Each child is bounded and
-temporary state is removed. macOS runs the real native Stage 8D Vim/Nano/Emacs
-journeys through the same named gate, with its existing platform limitations.
+temporary state is removed. macOS discovery remains implemented but is not a
+supported history-producing workflow while repository mutation intentionally
+fails closed; CI does not label that unsupported path as editor acceptance.
 
 | Editor | Status | Real workflow | Dynamic/repeated/new/control | Installed | Sudo | Platforms |
 |---|---|---|---|---|---|---|
-| vi/Vim | verified | save, `:e`, split/vsplit, revisit, quit | repeated, third/new, `:r`, unchanged, final flush | full transparent + named | policy/component; real privileged unavailable here | Linux; macOS native Stage 8D |
+| vi/Vim | verified | save, `:e`, split/vsplit, revisit, quit | repeated, third/new, `:r`, unchanged, final flush | full transparent + named | policy/component; real privileged unavailable here | Linux |
 | Neovim | verified on Linux | save, split/vsplit, revisit, quit | dynamic second/third, repeated first file | transparent + named | policy/component | Linux |
-| GNU Nano | verified on Linux | PTY edit, repeated save, new file, quit | read-file semantics in Stage 8C | transparent routing + named/full PTY | policy/component | Linux; macOS native Stage 8D |
-| GNU Emacs | verified | explicit, visit second, revisit, repeated save, quit | dynamic second, artifact filtering | transparent + named | policy/component | Linux; macOS native Stage 8D |
+| GNU Nano | verified on Linux | PTY edit, repeated save, new file, quit | read-file semantics in Stage 8C | transparent routing + named/full PTY | policy/component | Linux |
+| GNU Emacs | verified | explicit, visit second, revisit, repeated save, quit | dynamic second, artifact filtering | transparent + named | policy/component | Linux |
 | ed | verified on Linux | real command-language edit/write/quit | explicit file only; descriptors do not support persistent multi-buffer workflow | named | policy/component | Linux |
 | Pico | implemented, environment-specific | real GNU Nano compatibility identity and explicit boundaries | no independent read-file buffer on tested implementation | named | policy/component | Linux host when Pico exists |
 | BusyBox vi | verified on Linux | real PTY edit/write/quit | explicit file; Stage 8E compatibility | named/path resolution | policy/component | Linux |

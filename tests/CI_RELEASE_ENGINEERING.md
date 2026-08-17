@@ -8,9 +8,12 @@
 - a missing archive or corrupt checksum fails closed;
 - pull-request CI and the release-candidate workflow are read-only;
 - only the explicit version-tag workflow can publish;
-- workflows reuse the repository packager, metadata validator, and archive
-  installability verifier.
+- workflows reuse the repository packager and metadata validator;
+- Linux archives use install/edit/uninstall verification, while macOS archives
+  use read-only/TUI and explicit installation-fail-closed verification.
 
-GitHub-hosted execution remains environment-specific evidence. In particular,
-the macOS job must actually pass `tests/stage8d_macos_discovery.sh` before its
-real Vim/Emacs `lsof` boundary can be accepted; YAML presence is not proof.
+GitHub-hosted execution remains environment-specific evidence. macOS CI proves
+native build, read-only history presentation, bounded TUI startup, archive
+architecture, and the clear unsupported trusted-install error. It does not
+claim history-producing editor discovery, user/system installation, or
+privileged mirroring while trusted-FD mutation is Linux-only.

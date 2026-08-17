@@ -1,5 +1,12 @@
 # Stage 8D macOS discovery verification
 
+Current platform status: the discovery adapter remains implemented, but its
+history-producing journeys are not a supported release boundary while the
+trusted-FD repository mutation backend is Linux-only. The historical evidence
+below characterizes discovery mechanics; current macOS CI instead validates
+read-only presentation and explicit mutation/installation failure. It must not
+be cited as current editing/history or privileged-support evidence.
+
 Stage 8D introduces a single `OpenFileDiscovery` seam. Linux retains its
 `/proc/<pid>/fd` backend unchanged; macOS selects a bounded `lsof -Fn -p PID`
 backend. Both return paths to the existing shared candidate filter and save

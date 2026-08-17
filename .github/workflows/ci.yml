@@ -68,8 +68,10 @@ jobs:
           shellcheck -s sh -e SC1003,SC1007 install_bedit.sh
           scripts/verify_release_archive.sh tests/ci_release_engineering.sh
           tests/real_editor_acceptance.sh tests/real_vim_dynamic_session.sh
+          tests/real_vim_human_journey.sh tests/macos_platform_policy.sh
           tests/real_nvim_human_session.sh tests/real_nano_human_session.sh
           tests/real_emacs_human_session.sh tests/installed_product_editor_acceptance.sh
+          scripts/verify_macos_release_archive.sh
       - name: Rust parity, hardening, discovery, and TUI suites
         run: |
           tests/stage4_parity.sh
@@ -109,18 +111,11 @@ jobs:
           cargo audit
 
   macos-runtime:
-    name: macOS ARM64 runtime and discovery
+    name: macOS ARM64 read-only and privileged fail-closed
     runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - name: Install real editor boundaries
-        run: |
-          brew untap aws/tap || true
-          brew install emacs nano vim
-          python3 -m venv "$RUNNER_TEMP/bedit-ci-venv"
-          "$RUNNER_TEMP/bedit-ci-venv/bin/python" -m pip install pexpect
-          echo "$RUNNER_TEMP/bedit-ci-venv/bin" >>"$GITHUB_PATH"
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
@@ -128,11 +123,11 @@ jobs:
           rustc --version
           cargo --version
       - run: cargo check --locked --all-targets
-      - run: cargo test --locked --all-targets
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: tests/real_editor_acceptance.sh
-      - name: Native package and isolated installability
+      - name: Supported read-only and explicit fail-closed policy
+        run: tests/macos_platform_policy.sh
+      - name: Native package and truthful archive validation
         run: |
           cargo build --locked --release --bins --target aarch64-apple-darwin
           scripts/package_release.py --target macos-arm64 --binary-dir target/aarch64-apple-darwin/release --output dist
-          scripts/verify_release_archive.sh dist/bedit-macos-arm64.tar.gz
+          scripts/verify_macos_release_archive.sh dist/bedit-macos-arm64.tar.gz

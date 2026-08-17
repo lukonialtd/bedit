@@ -99,17 +99,26 @@ grep -F 'scripts/verify_release_archive.sh' "$BUILD" >/dev/null || fail 'archive
 grep -F 'scripts/release_metadata.py checksums' "$BUILD" >/dev/null || fail 'checksum generator not reused'
 grep -F 'scripts/release_metadata.py verify-dist' "$BUILD" >/dev/null || fail 'artifact completeness not checked'
 
-# GitHub's macOS images can carry an unrelated untrusted aws/tap. Remove only
-# that known runner tap before Homebrew resolves Bedit's editor dependencies;
-# never disable Homebrew's trust enforcement globally.
+# No package-manager relaxation is permitted in release workflows.
 for workflow in "$CI" "$BUILD"; do
-  grep -F 'brew untap aws/tap' "$workflow" >/dev/null || fail "macOS runner tap cleanup missing: $workflow"
-  grep -F "python3 -m venv \"\$RUNNER_TEMP/bedit-ci-venv\"" "$workflow" >/dev/null ||
-    fail "macOS Python dependencies are not isolated in a virtual environment: $workflow"
   ! grep -F 'pip install --user' "$workflow" >/dev/null ||
     fail "macOS workflow uses PEP 668-incompatible user package installation: $workflow"
   ! grep -F 'HOMEBREW_NO_REQUIRE_TAP_TRUST' "$workflow" >/dev/null ||
     fail "macOS workflow disables Homebrew trust checks: $workflow"
 done
+
+# macOS is a truthful read-only/runtime-build target until its trusted-FD
+# mutation backend reaches Linux-equivalent security. CI must exercise supported
+# presentation surfaces and explicitly prove mutation/installation fail closed.
+grep -F 'macOS ARM64 read-only and privileged fail-closed' "$CI" >/dev/null ||
+  fail 'macOS CI job does not state the supported platform boundary'
+grep -F 'tests/macos_platform_policy.sh' "$CI" >/dev/null ||
+  fail 'macOS CI omits the platform-policy runtime gate'
+grep -F 'tests/macos_platform_policy.sh' "$BUILD" >/dev/null ||
+  fail 'release build omits the macOS platform-policy gate'
+grep -F 'scripts/verify_macos_release_archive.sh' "$CI" >/dev/null ||
+  fail 'macOS CI uses the Linux install verifier'
+grep -F 'scripts/verify_macos_release_archive.sh' "$BUILD" >/dev/null ||
+  fail 'macOS release artifacts use the Linux install verifier'
 
 echo '[ci-release] metadata and workflow contract complete'

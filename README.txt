@@ -20,8 +20,10 @@ installs default to transparent mode. Sudo history defaults to root-and-user.
 
 Prebuilt archives are produced for Linux x86_64/ARM64 and macOS Intel/Apple
 Silicon. GitHub release provenance can be checked with `gh attestation verify`.
-macOS packaging support does not by itself close the provisional real-editor
-verification status described below.
+Linux archives support installation and revision-producing editor workflows.
+macOS archives currently support direct read-only CLI/TUI presentation of
+existing history and editor-registry inspection; secure installation and all
+repository mutation fail closed until a native trusted-FD backend exists.
 
 BUILD IT YOURSELF
 
@@ -141,6 +143,8 @@ PLATFORM STATUS
 
 Linux editor boundaries cover Vim/vi, BusyBox vi, Neovim, Nano, Emacs, and ed or
 Pico where their same-session capabilities apply. The macOS discovery adapter
-and release targets exist, but real macOS editor-boundary acceptance remains
-provisional until tested on actual Macs. Prebuilt artifact creation does not
-change that verification status.
+and release targets build natively, but history-producing editor discovery is
+not claimed while trusted-FD mutation is unavailable. macOS CI validates
+read-only history presentation, bounded TUI startup, and explicit fail-closed
+installation/mutation errors. System installation and `root_and_user`
+mirroring remain unsupported; artifact creation does not expand that claim.

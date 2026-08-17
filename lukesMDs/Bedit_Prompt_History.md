@@ -369,3 +369,10 @@ migration. It is intentionally not a verbatim conversation transcript.
     candidate `main` branch so exact-SHA hosted CI and the non-publishing RC can
     run; continue complete validation without altering tags, creating releases,
     publishing assets, or pushing anything else.
+
+53. Keep v1 frozen and fix only the two RC blockers TDD-first: replace the
+    flaky Linux Vim human-journey timing with explicit bounded semantic
+    synchronization and repeated reliability proof, and align macOS CI,
+    release tests, and documentation with supported read-only behavior versus
+    explicitly fail-closed trusted-FD mutation and privileged operations; then
+    push only required candidate-main fixes and rerun the non-publishing RC.

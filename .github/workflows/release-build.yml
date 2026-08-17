@@ -87,27 +87,23 @@ jobs:
           key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
       - name: Build native release payload
         run: cargo build --locked --release --bins --target "${{ matrix.target }}"
-      - name: Install macOS discovery boundary dependencies
-        if: matrix.target == 'aarch64-apple-darwin'
-        run: |
-          brew untap aws/tap || true
-          brew install emacs nano vim
-          python3 -m venv "$RUNNER_TEMP/bedit-ci-venv"
-          "$RUNNER_TEMP/bedit-ci-venv/bin/python" -m pip install pexpect
-          echo "$RUNNER_TEMP/bedit-ci-venv/bin" >>"$GITHUB_PATH"
-      - name: Run bounded real macOS discovery boundaries
+      - name: Validate macOS read-only and privileged fail-closed policy
         if: matrix.target == 'aarch64-apple-darwin'
         run: |
           cargo build --locked --bins
-          tests/real_editor_acceptance.sh
+          tests/macos_platform_policy.sh
       - name: Package through the production packager
         run: >-
           scripts/package_release.py
           --target "${{ matrix.package_target }}"
           --binary-dir "target/${{ matrix.target }}/release"
           --output dist
-      - name: Verify archive installs and uninstalls
+      - name: Verify Linux archive installs and uninstalls
+        if: startsWith(matrix.target, 'x86_64-unknown-linux') || startsWith(matrix.target, 'aarch64-unknown-linux')
         run: scripts/verify_release_archive.sh "dist/${{ matrix.artifact }}"
+      - name: Verify macOS archive read-only and fail-closed boundaries
+        if: contains(matrix.target, 'apple-darwin')
+        run: scripts/verify_macos_release_archive.sh "dist/${{ matrix.artifact }}"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.package_target }}
