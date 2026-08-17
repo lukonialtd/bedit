@@ -34,6 +34,8 @@ child = pexpect.spawn(root + '/target/debug/bedit-rust', cwd=base + '/work', env
                      dimensions=(24, 90), encoding='utf-8', timeout=5)
 log = open(base + '/typescript', 'w', encoding='utf-8')
 child.logfile_read = log
+child.expect('TIMELINE')
+child.send('\t')                 # Repos/Files tab
 child.expect('HISTORY')
 child.send('\x1b[C')             # history panel
 child.send('d')                   # mark newest
@@ -47,8 +49,8 @@ child.expect('Actor:')
 child.send('\x1b')                # back to search results
 child.send('\x1b')                # main
 child.send('H')
-child.expect('RECENT ACTIVITY')
-child.send('\r')                  # jump to selected activity
+child.expect('TIMELINE')
+child.send('\r')                  # inspect selected timeline event
 child.send('?')
 child.expect('diff hunks')
 child.send('\x1b')
@@ -60,7 +62,7 @@ if child.exitstatus != 0: raise SystemExit(f'TUI exited {child.exitstatus}')
 PY
 
 grep -F '⟦three⟧' "$TMP/typescript" >/dev/null || fail 'search was not exercised'
-grep -F 'RECENT ACTIVITY' "$TMP/typescript" >/dev/null || fail 'activity was not exercised'
+grep -F 'TIMELINE' "$TMP/typescript" >/dev/null || fail 'timeline was not exercised'
 grep -F 'Actor:' "$TMP/typescript" >/dev/null || fail 'inspection metadata was not exercised'
 if pgrep -f "target/debug/bedit-rust.*$TMP" >/dev/null 2>&1; then
   fail 'TUI process survived bounded boundary'

@@ -29,7 +29,7 @@ command -v script >/dev/null 2>&1 || fail 'script(1) is required for TUI PTY bou
 printf 'q' | timeout 5 script -qec \
   "stty rows 24 cols 80; HOME='$TMP/home' BEDIT_HOME='$TMP/store' TERM=xterm-256color '$BIN'" \
   "$TMP/typescript" >"$TMP/pty.out"
-grep -F 'Bedit' "$TMP/typescript" >/dev/null || fail 'TUI did not render'
+grep -F 'BEDIT' "$TMP/typescript" >/dev/null || fail 'TUI did not render'
 
 # Terminal cleanup occurs inside the PTY; a following shell command must work.
 printf 'q' | timeout 5 script -qec \

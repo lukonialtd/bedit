@@ -362,6 +362,24 @@ impl Store {
             render_with_patch(&self.config.root, &revision.backup, diff)
         }
     }
+
+    pub fn backup(&self, revision: &Revision) -> io::Result<Vec<u8>> {
+        #[cfg(target_os = "linux")]
+        {
+            let root = TrustedDir::open_absolute(&self.config.root)?;
+            let backups = trusted_config_child(&root, &self.config.root, &self.config.backups)?;
+            backups.read_file(&crate::paths::record_name(
+                &revision.key,
+                &revision.leaf,
+                revision.number,
+                'b',
+            ))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            fs::read(&revision.backup)
+        }
+    }
 }
 
 pub fn parse_access_record(path: &Path) -> io::Result<AccessRecord> {

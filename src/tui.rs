@@ -7,6 +7,157 @@ use std::fs;
 use std::io;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const SLOGAN_STEP: Duration = Duration::from_secs(2);
+const STARTUP_REVEAL: Duration = Duration::from_secs(6);
+const WAVE_DURATION: Duration = Duration::from_millis(1_800);
+const WAVE_FRAME: Duration = Duration::from_millis(60);
+const WAVE_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainTab {
+    Timeline,
+    ReposFiles,
+    Search,
+}
+
+impl MainTab {
+    fn next(self) -> Self {
+        match self {
+            Self::Timeline => Self::ReposFiles,
+            Self::ReposFiles => Self::Search,
+            Self::Search => Self::Timeline,
+        }
+    }
+
+    fn previous(self) -> Self {
+        match self {
+            Self::Timeline => Self::Search,
+            Self::ReposFiles => Self::Timeline,
+            Self::Search => Self::ReposFiles,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    Create,
+    Edit,
+    Access,
+}
+
+impl EventKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Create => "CREATE",
+            Self::Edit => "EDIT",
+            Self::Access => "ACCESS",
+        }
+    }
+
+    fn is_change(self) -> bool {
+        self != Self::Access
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineEvent {
+    pub revision: Revision,
+    pub kind: EventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectedTarget {
+    None,
+    Timeline { path: PathBuf, revision: u64 },
+    ReposFiles { path: PathBuf, revision: u64 },
+    Search { path: PathBuf, revision: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffContext {
+    pub target: SelectedTarget,
+}
+
+impl Default for DiffContext {
+    fn default() -> Self {
+        Self {
+            target: SelectedTarget::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeaderSnapshot {
+    slogan: &'static str,
+    wave_active: bool,
+    wave_offset: usize,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct HeaderAnimationState;
+
+impl HeaderAnimationState {
+    fn snapshot(self, elapsed: Duration) -> HeaderSnapshot {
+        let slogan = if elapsed < SLOGAN_STEP {
+            ""
+        } else if elapsed < SLOGAN_STEP * 2 {
+            "backups"
+        } else if elapsed < STARTUP_REVEAL {
+            "backups save"
+        } else {
+            "backups save lives"
+        };
+        let wave_elapsed = if elapsed >= STARTUP_REVEAL && elapsed < STARTUP_REVEAL + WAVE_DURATION
+        {
+            Some(elapsed - STARTUP_REVEAL)
+        } else if elapsed >= STARTUP_REVEAL + WAVE_DURATION + WAVE_INTERVAL {
+            let since_recurring = elapsed - (STARTUP_REVEAL + WAVE_DURATION + WAVE_INTERVAL);
+            let cycle = WAVE_INTERVAL + WAVE_DURATION;
+            let within =
+                Duration::from_millis((since_recurring.as_millis() % cycle.as_millis()) as u64);
+            (within < WAVE_DURATION).then_some(within)
+        } else {
+            None
+        };
+        HeaderSnapshot {
+            slogan,
+            wave_active: wave_elapsed.is_some(),
+            wave_offset: wave_elapsed
+                .map(|value| (value.as_millis() / WAVE_FRAME.as_millis()) as usize)
+                .unwrap_or(0),
+        }
+    }
+
+    fn next_delay(self, elapsed: Duration) -> Duration {
+        let snapshot = self.snapshot(elapsed);
+        if snapshot.wave_active {
+            return WAVE_FRAME;
+        }
+        if elapsed < SLOGAN_STEP {
+            return SLOGAN_STEP - elapsed;
+        }
+        if elapsed < SLOGAN_STEP * 2 {
+            return SLOGAN_STEP * 2 - elapsed;
+        }
+        if elapsed < STARTUP_REVEAL {
+            return STARTUP_REVEAL - elapsed;
+        }
+        if elapsed < STARTUP_REVEAL + WAVE_DURATION + WAVE_INTERVAL {
+            return STARTUP_REVEAL + WAVE_DURATION + WAVE_INTERVAL - elapsed;
+        }
+        let since_recurring = elapsed - (STARTUP_REVEAL + WAVE_DURATION + WAVE_INTERVAL);
+        let cycle = WAVE_INTERVAL + WAVE_DURATION;
+        let within =
+            Duration::from_millis((since_recurring.as_millis() % cycle.as_millis()) as u64);
+        if within < WAVE_DURATION {
+            WAVE_FRAME
+        } else {
+            cycle - within
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
@@ -67,6 +218,7 @@ pub struct TreeNode {
 }
 
 pub struct App {
+    pub main_tab: MainTab,
     pub files: Vec<PathBuf>,
     pub revisions: Vec<Revision>,
     pub file_index: usize,
@@ -98,6 +250,11 @@ pub struct App {
     pub history_offset: usize,
     pub search_offset: usize,
     pub activity_offset: usize,
+    pub timeline: Vec<TimelineEvent>,
+    pub timeline_index: usize,
+    pub timeline_changes_only: bool,
+    pub diff_context: DiffContext,
+    header_started: Instant,
 }
 
 impl App {
@@ -111,6 +268,7 @@ impl App {
             .filter_map(|path| path.parent().map(Path::to_path_buf))
             .collect();
         let mut app = Self {
+            main_tab: MainTab::Timeline,
             files,
             revisions: Vec::new(),
             file_index: 0,
@@ -142,6 +300,11 @@ impl App {
             history_offset: 0,
             search_offset: 0,
             activity_offset: 0,
+            timeline: Vec::new(),
+            timeline_index: 0,
+            timeline_changes_only: false,
+            diff_context: DiffContext::default(),
+            header_started: Instant::now(),
         };
         app.refresh(store)?;
         Ok(app)
@@ -155,6 +318,117 @@ impl App {
     }
     pub fn selected_tree(&self) -> Option<&TreeNode> {
         self.tree.get(self.tree_index)
+    }
+
+    fn selected_context_revision(&self) -> Option<&Revision> {
+        match &self.diff_context.target {
+            SelectedTarget::Timeline { path, revision }
+            | SelectedTarget::Search { path, revision } => self
+                .timeline
+                .iter()
+                .map(|event| &event.revision)
+                .find(|candidate| candidate.number == *revision && candidate.access.path == *path),
+            SelectedTarget::ReposFiles { .. } | SelectedTarget::None => self.selected_revision(),
+        }
+    }
+
+    pub fn visible_timeline(&self) -> Vec<&TimelineEvent> {
+        self.timeline
+            .iter()
+            .filter(|event| !self.timeline_changes_only || event.kind.is_change())
+            .collect()
+    }
+
+    pub fn next_tab(&mut self, store: &Store) -> io::Result<()> {
+        self.main_tab = self.main_tab.next();
+        self.activate_tab(store)
+    }
+
+    pub fn previous_tab(&mut self, store: &Store) -> io::Result<()> {
+        self.main_tab = self.main_tab.previous();
+        self.activate_tab(store)
+    }
+
+    fn activate_tab(&mut self, store: &Store) -> io::Result<()> {
+        self.mode = if self.main_tab == MainTab::Search && !self.search_results.is_empty() {
+            Mode::SearchResults
+        } else {
+            Mode::Main
+        };
+        match self.main_tab {
+            MainTab::Timeline => self.select_timeline(store),
+            MainTab::ReposFiles => self.update_diff(store),
+            MainTab::Search => self.select_search_result(store),
+        }
+    }
+
+    pub fn select_timeline(&mut self, store: &Store) -> io::Result<()> {
+        let selected = self
+            .visible_timeline()
+            .get(self.timeline_index)
+            .map(|event| (event.revision.clone(), event.kind));
+        let Some((revision, kind)) = selected else {
+            self.diff = "No event selected".into();
+            self.diff_context = DiffContext::default();
+            return Ok(());
+        };
+        self.diff_context.target = SelectedTarget::Timeline {
+            path: revision.access.path.clone(),
+            revision: revision.number,
+        };
+        self.load_event_diff(store, &revision, kind)
+    }
+
+    pub fn select_search_result(&mut self, store: &Store) -> io::Result<()> {
+        let Some(hit) = self.search_results.get(self.search_index).cloned() else {
+            self.diff = if self.input.is_empty() {
+                "Enter a search query".into()
+            } else {
+                "No search results".into()
+            };
+            self.diff_context = DiffContext::default();
+            return Ok(());
+        };
+        let revision = store
+            .revisions()?
+            .into_iter()
+            .find(|revision| revision.number == hit.revision && revision.access.path == hit.path);
+        let Some(revision) = revision else {
+            self.diff = "Selected search result is unavailable".into();
+            return Ok(());
+        };
+        let kind = if revision.diff.is_none() {
+            EventKind::Access
+        } else if store.backup(&revision)?.is_empty() {
+            EventKind::Create
+        } else {
+            EventKind::Edit
+        };
+        self.diff_context.target = SelectedTarget::Search {
+            path: revision.access.path.clone(),
+            revision: revision.number,
+        };
+        self.load_event_diff(store, &revision, kind)
+    }
+
+    fn load_event_diff(
+        &mut self,
+        store: &Store,
+        revision: &Revision,
+        kind: EventKind,
+    ) -> io::Result<()> {
+        self.diff_scroll = 0;
+        if kind == EventKind::Access {
+            self.diff = "No content change — file accessed only".into();
+            return Ok(());
+        }
+        self.diff = unified_diff(
+            &store.backup(revision)?,
+            &store.render(revision)?,
+            &format!("before rev {}", revision.number),
+            format!("rev {}", revision.number),
+        )?;
+        Ok(())
     }
 
     pub fn refresh(&mut self, store: &Store) -> io::Result<()> {
@@ -174,6 +448,30 @@ impl App {
                 .cmp(&a.access.epoch)
                 .then(b.number.cmp(&a.number))
         });
+        self.timeline = all
+            .iter()
+            .cloned()
+            .map(|revision| {
+                let kind = if revision.diff.is_none() {
+                    EventKind::Access
+                } else if store.backup(&revision)?.is_empty() {
+                    EventKind::Create
+                } else {
+                    EventKind::Edit
+                };
+                Ok(TimelineEvent { revision, kind })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        self.timeline.sort_by(|a, b| {
+            b.revision
+                .access
+                .epoch
+                .cmp(&a.revision.access.epoch)
+                .then(b.revision.number.cmp(&a.revision.number))
+        });
+        self.timeline_index = self
+            .timeline_index
+            .min(self.visible_timeline().len().saturating_sub(1));
         self.rebuild_tree();
         if let Some(path) = self.files.get(self.file_index) {
             self.tree_index = self
@@ -202,7 +500,11 @@ impl App {
                 .unwrap_or(0);
         }
         keep_visible(self.revision_index, &mut self.history_offset, 8);
-        self.update_diff(store)
+        match self.main_tab {
+            MainTab::Timeline => self.select_timeline(store),
+            MainTab::ReposFiles => self.update_diff(store),
+            MainTab::Search => self.select_search_result(store),
+        }
     }
 
     pub fn move_down(&mut self, store: &Store) -> io::Result<()> {
@@ -210,12 +512,17 @@ impl App {
             Mode::SearchResults => {
                 self.search_index = next(self.search_index, self.search_results.len());
                 self.keep_search_visible();
+                self.select_search_result(store)?;
             }
             Mode::Activity => {
                 self.activity_index = next(self.activity_index, self.activity.len());
                 keep_visible(self.activity_index, &mut self.activity_offset, 8);
             }
             Mode::Inspect => self.inspect_scroll = self.inspect_scroll.saturating_add(1),
+            Mode::Main if self.main_tab == MainTab::Timeline => {
+                self.timeline_index = next(self.timeline_index, self.visible_timeline().len());
+                self.select_timeline(store)?;
+            }
             Mode::Main => match self.panel {
                 Panel::Files => {
                     self.tree_index = next(self.tree_index, self.tree.len());
@@ -238,12 +545,17 @@ impl App {
             Mode::SearchResults => {
                 self.search_index = self.search_index.saturating_sub(1);
                 self.keep_search_visible();
+                self.select_search_result(store)?;
             }
             Mode::Activity => {
                 self.activity_index = self.activity_index.saturating_sub(1);
                 keep_visible(self.activity_index, &mut self.activity_offset, 8);
             }
             Mode::Inspect => self.inspect_scroll = self.inspect_scroll.saturating_sub(1),
+            Mode::Main if self.main_tab == MainTab::Timeline => {
+                self.timeline_index = self.timeline_index.saturating_sub(1);
+                self.select_timeline(store)?;
+            }
             Mode::Main => match self.panel {
                 Panel::Files => {
                     self.tree_index = self.tree_index.saturating_sub(1);
@@ -263,20 +575,32 @@ impl App {
     }
     pub fn update_diff(&mut self, store: &Store) -> io::Result<()> {
         self.diff_scroll = 0;
-        let Some(right) = self.selected_revision() else {
+        let Some(right) = self.selected_revision().cloned() else {
             self.diff.clear();
+            self.diff_context = DiffContext::default();
             return Ok(());
         };
         let left_number = self.marked_revision.unwrap_or(right.number);
-        let Some(left) = self.revisions.iter().find(|r| r.number == left_number) else {
+        let Some(left) = self
+            .revisions
+            .iter()
+            .find(|r| r.number == left_number)
+            .cloned()
+        else {
             self.diff.clear();
             return Ok(());
         };
-        let left_bytes = store.render(left)?;
+        let left_bytes = store.render(&left)?;
         let right_bytes = if self.compare_current {
             fs::read(&right.access.path).unwrap_or_default()
         } else {
-            store.render(right)?
+            store.render(&right)?
+        };
+        let left_bytes = if self.compare_current && left_bytes == right_bytes && left.diff.is_some()
+        {
+            store.backup(&left)?
+        } else {
+            left_bytes
         };
         self.diff = unified_diff(
             &left_bytes,
@@ -288,6 +612,10 @@ impl App {
                 format!("rev {}", right.number)
             },
         )?;
+        self.diff_context.target = SelectedTarget::ReposFiles {
+            path: right.access.path.clone(),
+            revision: right.number,
+        };
         Ok(())
     }
     pub fn mark_diff(&mut self, store: &Store) -> io::Result<()> {
@@ -306,8 +634,8 @@ impl App {
         self.update_diff(store)
     }
     pub fn inspect_selected(&mut self, store: &Store) -> io::Result<()> {
-        if let Some(r) = self.selected_revision() {
-            self.inspect = String::from_utf8_lossy(&store.render(r)?).into_owned();
+        if let Some(revision) = self.selected_context_revision().cloned() {
+            self.inspect = String::from_utf8_lossy(&store.render(&revision)?).into_owned();
             self.back_mode = self.mode.clone();
             self.inspect_scroll = 0;
             self.mode = Mode::Inspect;
@@ -328,14 +656,24 @@ impl App {
             let rendered = String::from_utf8_lossy(&store.render(&r)?).into_owned();
             let content_count = rendered.matches(&needle).count();
             let tag_match = r.tag.as_deref().is_some_and(|tag| tag.contains(&needle));
-            let count = content_count + usize::from(tag_match);
+            let path_text = r.access.path.display().to_string();
+            let path_match = contains_fold(&path_text, &needle);
+            let editor_match = contains_fold(&r.access.editor, &needle);
+            let actor_match = contains_fold(&r.actor, &needle);
+            let count = content_count
+                + usize::from(tag_match)
+                + usize::from(path_match)
+                + usize::from(editor_match)
+                + usize::from(actor_match);
             if count > 0 {
                 let content_preview = rendered
                     .lines()
                     .find(|line| line.contains(&needle))
                     .map(|line| line.replace(&needle, &format!("⟦{needle}⟧")))
                     .unwrap_or_default();
-                let preview = if content_preview.is_empty() && tag_match {
+                let preview = if !content_preview.is_empty() {
+                    content_preview
+                } else if tag_match {
                     format!(
                         "tag: {}",
                         r.tag
@@ -343,8 +681,12 @@ impl App {
                             .unwrap_or_default()
                             .replace(&needle, &format!("⟦{needle}⟧"))
                     )
+                } else if path_match {
+                    format!("filename: {path_text}")
+                } else if editor_match {
+                    format!("editor: {}", r.access.editor)
                 } else {
-                    content_preview
+                    format!("actor: {}", r.actor)
                 };
                 self.search_results.push(SearchResult {
                     path: r.access.path.clone(),
@@ -366,7 +708,9 @@ impl App {
         });
         self.search_index = 0;
         self.search_offset = 0;
+        self.main_tab = MainTab::Search;
         self.mode = Mode::SearchResults;
+        self.select_search_result(store)?;
         Ok(())
     }
     pub fn clear_search(&mut self) {
@@ -733,6 +1077,28 @@ fn diff_panel_height(class: LayoutClass, terminal_height: u16) -> u16 {
     }
 }
 
+fn header_height(class: LayoutClass) -> u16 {
+    match class {
+        LayoutClass::Wide => 5,
+        LayoutClass::Medium => 3,
+        LayoutClass::Minimum | LayoutClass::TooSmall => 1,
+    }
+}
+
+fn rainbow_colour(column: usize, offset: usize) -> ratatui::style::Color {
+    use ratatui::style::Color;
+    const PALETTE: [Color; 7] = [
+        Color::Red,
+        Color::LightRed,
+        Color::Yellow,
+        Color::Green,
+        Color::Cyan,
+        Color::Blue,
+        Color::Magenta,
+    ];
+    PALETTE[(column + offset) % PALETTE.len()]
+}
+
 fn style_diff_line(line: &str) -> ratatui::style::Style {
     use ratatui::style::{Color, Style};
     let foreground = if line.starts_with("@@") {
@@ -976,6 +1342,10 @@ fn run() -> io::Result<()> {
     let mut terminal = ratatui::Terminal::new(backend)?;
     while !app.quit {
         terminal.draw(|frame| draw(frame, &app))?;
+        let timeout = HeaderAnimationState.next_delay(app.header_started.elapsed());
+        if !crossterm::event::poll(timeout)? {
+            continue;
+        }
         if let crossterm::event::Event::Key(key) = crossterm::event::read()? {
             if key.kind == crossterm::event::KeyEventKind::Press {
                 if key
@@ -1009,6 +1379,8 @@ fn handle_key(
     use crossterm::event::KeyCode::*;
     if matches!(app.mode, Mode::SearchInput | Mode::TagInput) {
         match key {
+            Tab => app.next_tab(store)?,
+            BackTab => app.previous_tab(store)?,
             Esc => {
                 app.input.clear();
                 app.mode = Mode::Main
@@ -1062,6 +1434,8 @@ fn handle_key(
         return Ok(());
     }
     match key {
+        Tab => app.next_tab(store)?,
+        BackTab => app.previous_tab(store)?,
         Char('q') => {
             if app.mode == Mode::Main {
                 app.quit = true
@@ -1073,7 +1447,9 @@ fn handle_key(
         Up | Char('k') => app.move_up(store)?,
         Down | Char('j') => app.move_down(store)?,
         Left | Char('h') => {
-            if app.panel == Panel::Files {
+            if app.main_tab != MainTab::ReposFiles {
+                app.panel = Panel::History;
+            } else if app.panel == Panel::Files {
                 app.toggle_tree(false)
             } else {
                 app.panel = match app.panel {
@@ -1083,7 +1459,10 @@ fn handle_key(
             }
         }
         Right | Char('l') => {
-            if app.panel == Panel::Files && app.selected_tree().is_some_and(|n| n.directory) {
+            if app.main_tab != MainTab::ReposFiles {
+                app.panel = Panel::Diff;
+            } else if app.panel == Panel::Files && app.selected_tree().is_some_and(|n| n.directory)
+            {
                 app.toggle_tree(true)
             } else {
                 app.panel = match app.panel {
@@ -1096,7 +1475,10 @@ fn handle_key(
             Mode::SearchResults => app.jump_search(store)?,
             Mode::Activity => app.jump_activity(store)?,
             Mode::Main => {
-                if app.panel == Panel::Files && app.selected_tree().is_some_and(|n| n.directory) {
+                if app.main_tab == MainTab::ReposFiles
+                    && app.panel == Panel::Files
+                    && app.selected_tree().is_some_and(|n| n.directory)
+                {
                     let expand = app
                         .selected_tree()
                         .is_some_and(|n| !app.expanded.contains(&n.path));
@@ -1110,18 +1492,31 @@ fn handle_key(
         Char('d') => app.mark_diff(store)?,
         Char('c') => app.compare_to_current(store)?,
         Char('/') => {
+            app.main_tab = MainTab::Search;
             app.input.clear();
             app.mode = Mode::SearchInput
         }
         Char('f') => {
-            app.filter_origin = app.mode.clone();
-            app.mode = Mode::Filters;
+            if app.main_tab == MainTab::Timeline && app.mode == Mode::Main {
+                app.timeline_changes_only = !app.timeline_changes_only;
+                app.timeline_index = app
+                    .timeline_index
+                    .min(app.visible_timeline().len().saturating_sub(1));
+                app.select_timeline(store)?;
+            } else {
+                app.filter_origin = app.mode.clone();
+                app.mode = Mode::Filters;
+            }
         }
         Char('t') => {
             app.input.clear();
             app.mode = Mode::TagInput
         }
-        Char('H') => app.mode = Mode::Activity,
+        Char('H') => {
+            app.main_tab = MainTab::Timeline;
+            app.mode = Mode::Main;
+            app.select_timeline(store)?;
+        }
         Char('?') => app.mode = Mode::Help,
         Char('r') => {
             app.restore_rendered = false;
@@ -1134,8 +1529,18 @@ fn handle_key(
         Char('e') => open_editor(app, store, guard)?,
         Char('n') => app.next_hunk(),
         Char('N') => app.previous_hunk(),
-        PageDown => app.page_down(),
-        PageUp => app.page_up(),
+        PageDown => {
+            app.page_down();
+            if app.mode == Mode::SearchResults {
+                app.select_search_result(store)?;
+            }
+        }
+        PageUp => {
+            app.page_up();
+            if app.mode == Mode::SearchResults {
+                app.select_search_result(store)?;
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -1159,11 +1564,15 @@ fn open_editor(app: &mut App, store: &Store, guard: &mut TerminalGuard) -> io::R
 }
 
 fn draw(frame: &mut ratatui::Frame, app: &App) {
+    draw_at(frame, app, app.header_started.elapsed());
+}
+
+fn draw_at(frame: &mut ratatui::Frame, app: &App, elapsed: Duration) {
     use ratatui::{
         layout::{Constraint, Direction, Layout},
         style::{Color, Modifier, Style},
         text::{Line, Span},
-        widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
+        widgets::{Block, Borders, Clear, Paragraph, Wrap},
     };
     let area = frame.area();
     let class = layout_class(area.width, area.height);
@@ -1179,24 +1588,317 @@ fn draw(frame: &mut ratatui::Frame, app: &App) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(2),
+            Constraint::Length(header_height(class)),
+            Constraint::Length(1),
             Constraint::Min(5),
             Constraint::Length(diff_panel_height(class, area.height)),
-            Constraint::Length(2),
+            Constraint::Length(if class == LayoutClass::Wide { 2 } else { 1 }),
         ])
         .split(area);
-    frame.render_widget(
-        Paragraph::new(format!(
-            "{}    Search: /",
-            std::env::current_dir().unwrap_or_default().display()
-        ))
-        .block(Block::default().title(" Bedit ").borders(Borders::BOTTOM)),
-        outer[0],
+    render_header(frame, outer[0], class, elapsed);
+    let tabs = [
+        (MainTab::Timeline, " Timeline "),
+        (MainTab::ReposFiles, " Repos/Files "),
+        (MainTab::Search, " Search "),
+    ];
+    let tab_line = Line::from(
+        tabs.into_iter()
+            .flat_map(|(tab, label)| {
+                let style = if app.main_tab == tab {
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                };
+                [Span::styled(format!("[{label}]"), style), Span::raw(" ")]
+            })
+            .collect::<Vec<_>>(),
     );
+    frame.render_widget(Paragraph::new(tab_line), outer[1]);
+
+    match app.main_tab {
+        MainTab::Timeline => render_timeline(frame, app, outer[2]),
+        MainTab::ReposFiles => render_repos_files(frame, app, outer[2]),
+        MainTab::Search => render_search(frame, app, outer[2]),
+    }
+
+    let diff_lines: Vec<Line> = app
+        .diff
+        .lines()
+        .map(|line| Line::from(Span::styled(line.to_owned(), style_diff_line(line))))
+        .collect();
+    let marked = app
+        .marked_revision
+        .filter(|_| app.main_tab == MainTab::ReposFiles)
+        .map(|revision| format!(" · MARKED rev {revision}"))
+        .unwrap_or_default();
+    let label = format!(" DIFF — {}{} ", diff_context_label(app), marked);
+    frame.render_widget(
+        Paragraph::new(diff_lines)
+            .style(Style::default().fg(Color::White).bg(Color::Black))
+            .scroll((app.diff_scroll, 0))
+            .block(
+                Block::default()
+                    .title(label)
+                    .borders(Borders::ALL)
+                    .style(Style::default().fg(Color::White).bg(Color::Black))
+                    .border_style(active(app, Panel::Diff).bg(Color::Black)),
+            ),
+        outer[3],
+    );
+    let keys = if class == LayoutClass::Wide {
+        "Tab tabs  ↑↓ navigate  ←→ panels  PgUp/PgDn scroll  n/N hunks  Enter inspect  / search  f filter  ? help  q quit"
+    } else {
+        "Tab tabs  ↑↓ nav  ←→ panel  PgUp/PgDn  Enter open  q quit"
+    };
+    frame.render_widget(Paragraph::new(format!("{} | {keys}", app.status)), outer[4]);
+    if !matches!(
+        app.mode,
+        Mode::Main | Mode::SearchInput | Mode::SearchResults | Mode::Activity
+    ) {
+        let popup = ratatui::layout::Rect {
+            x: area.x + 5,
+            y: area.y + 3,
+            width: area.width - 10,
+            height: area.height - 6,
+        };
+        frame.render_widget(Clear, popup);
+        let text = overlay_text_with_width(app, popup.width.saturating_sub(2) as usize);
+        frame.render_widget(
+            Paragraph::new(text)
+                .style(if app.mode == Mode::Inspect {
+                    Style::default().fg(Color::White).bg(Color::Black)
+                } else {
+                    Style::default().bg(Color::Black)
+                })
+                .scroll((
+                    if app.mode == Mode::Inspect {
+                        app.inspect_scroll
+                    } else {
+                        0
+                    },
+                    0,
+                ))
+                .block(
+                    Block::default()
+                        .title(format!(" {:?} ", app.mode))
+                        .borders(Borders::ALL)
+                        .style(Style::default().bg(Color::Black)),
+                )
+                .wrap(Wrap { trim: false }),
+            popup,
+        );
+    }
+}
+
+fn render_header(
+    frame: &mut ratatui::Frame,
+    area: ratatui::layout::Rect,
+    class: LayoutClass,
+    elapsed: Duration,
+) {
+    use ratatui::{
+        style::{Color, Modifier, Style},
+        text::{Line, Span},
+        widgets::Paragraph,
+    };
+    let snapshot = HeaderAnimationState.snapshot(elapsed);
+    let rows: &[&str] = match class {
+        LayoutClass::Wide => &[
+            "██████╗ ███████╗██████╗ ██╗████████╗",
+            "██╔══██╗██╔════╝██╔══██╗██║╚══██╔══╝",
+            "██████╔╝█████╗  ██║  ██║██║   ██║",
+            "██╔══██╗██╔══╝  ██║  ██║██║   ██║",
+            "██████╔╝███████╗██████╔╝██║   ██║",
+        ],
+        LayoutClass::Medium => &["╔╗ ╔═╗╔╦╗╦╔╦╗", "╠╩╗║╣  ║║║ ║ ", "╚═╝╚═╝═╩╝╩ ╩ "],
+        LayoutClass::Minimum | LayoutClass::TooSmall => &["BEDIT"],
+    };
+    let logo_width = rows
+        .iter()
+        .map(|row| row.chars().count())
+        .max()
+        .unwrap_or(5);
+    let mut lines = Vec::with_capacity(rows.len());
+    for (row_index, row) in rows.iter().enumerate() {
+        let mut spans = Vec::new();
+        for (column, character) in row.chars().enumerate() {
+            let colour = if snapshot.wave_active {
+                rainbow_colour(column, snapshot.wave_offset)
+            } else {
+                Color::Cyan
+            };
+            spans.push(Span::styled(
+                character.to_string(),
+                Style::default().fg(colour).add_modifier(Modifier::BOLD),
+            ));
+        }
+        if row_index == 0 && !snapshot.slogan.is_empty() {
+            let available = usize::from(area.width).saturating_sub(logo_width + 1);
+            if available > 0 {
+                spans.push(Span::raw(" "));
+                spans.push(Span::styled(
+                    fit(snapshot.slogan.to_owned(), available),
+                    Style::default().fg(Color::White),
+                ));
+            }
+        }
+        lines.push(Line::from(spans));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn render_timeline(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) {
+    use ratatui::{
+        style::{Color, Modifier, Style},
+        widgets::{Block, Borders, List, ListItem, ListState},
+    };
+    let width = area.width.saturating_sub(2) as usize;
+    let items = app
+        .visible_timeline()
+        .into_iter()
+        .map(|event| {
+            let revision = &event.revision;
+            let time = format_timestamp(revision.access.epoch, now_epoch());
+            let row = if width >= 84 {
+                format!(
+                    "{time:<16} {:<6} {}  r{}  {:<7} {}",
+                    event.kind.label(),
+                    revision.access.path.display(),
+                    revision.number,
+                    revision.access.editor,
+                    revision.actor
+                )
+            } else if width >= 48 {
+                format!(
+                    "{time:<8} {:<6} {}  r{}",
+                    event.kind.label(),
+                    revision.access.path.display(),
+                    revision.number
+                )
+            } else {
+                format!(
+                    "{time:<8} {:<6} {}",
+                    event.kind.label(),
+                    revision.access.path.display()
+                )
+            };
+            ListItem::new(fit(row, width))
+        })
+        .collect::<Vec<_>>();
+    let mut state =
+        ListState::default().with_selected((!items.is_empty()).then_some(app.timeline_index));
+    let filter = if app.timeline_changes_only {
+        "Changes only"
+    } else {
+        "All events"
+    };
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(
+                Block::default()
+                    .title(format!(" TIMELINE — {filter} (f) "))
+                    .borders(Borders::ALL),
+            )
+            .highlight_style(
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        area,
+        &mut state,
+    );
+}
+
+fn render_search(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) {
+    use ratatui::{
+        layout::{Constraint, Direction, Layout},
+        style::{Color, Modifier, Style},
+        widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    };
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(2)])
+        .split(area);
+    let cursor = if app.mode == Mode::SearchInput {
+        "_"
+    } else {
+        ""
+    };
+    frame.render_widget(
+        Paragraph::new(format!("{}{}", app.input, cursor)).block(
+            Block::default()
+                .title(" SEARCH — / to enter ")
+                .borders(Borders::ALL),
+        ),
+        rows[0],
+    );
+    let width = rows[1].width.saturating_sub(2) as usize;
+    let items = app
+        .search_results
+        .iter()
+        .map(|result| {
+            let row = format!(
+                "{}  r{}  {}  {}  {}  {}",
+                result.path.display(),
+                result.revision,
+                format_timestamp(result.epoch, now_epoch()),
+                result.editor,
+                result.actor,
+                result.preview
+            );
+            ListItem::new(fit(row, width))
+        })
+        .collect::<Vec<_>>();
+    let title = if app.search_results.is_empty() {
+        if app.input.is_empty() {
+            " RESULTS ".into()
+        } else {
+            " RESULTS — no matches ".into()
+        }
+    } else {
+        format!(" RESULTS — {} ", app.search_results.len())
+    };
+    let mut state = ListState::default()
+        .with_offset(app.search_offset)
+        .with_selected((!items.is_empty()).then_some(app.search_index));
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(Block::default().title(title).borders(Borders::ALL))
+            .highlight_style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        rows[1],
+        &mut state,
+    );
+}
+
+fn diff_context_label(app: &App) -> String {
+    match &app.diff_context.target {
+        SelectedTarget::None => "no selection".into(),
+        SelectedTarget::Timeline { path, revision }
+        | SelectedTarget::ReposFiles { path, revision }
+        | SelectedTarget::Search { path, revision } => {
+            format!("{} · r{revision}", path.display())
+        }
+    }
+}
+
+fn render_repos_files(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) {
+    use ratatui::{
+        layout::{Constraint, Direction, Layout},
+        style::{Color, Modifier, Style},
+        widgets::{Block, Borders, List, ListItem, ListState},
+    };
     let top = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(35), Constraint::Percentage(65)])
-        .split(outer[1]);
+        .split(area);
     let files: Vec<_> = app
         .tree
         .iter()
@@ -1276,70 +1978,6 @@ fn draw(frame: &mut ratatui::Frame, app: &App) {
         top[1],
         &mut hs,
     );
-    let diff_lines: Vec<Line> = app
-        .diff
-        .lines()
-        .map(|line| Line::from(Span::styled(line.to_owned(), style_diff_line(line))))
-        .collect();
-    let marked = app
-        .marked_revision
-        .map(|revision| format!(" · MARKED rev {revision}"))
-        .unwrap_or_default();
-    let label = format!(" DIFF — {}{} ", app.diff_header(), marked);
-    frame.render_widget(
-        Paragraph::new(diff_lines)
-            .style(Style::default().fg(Color::White).bg(Color::Black))
-            .scroll((app.diff_scroll, 0))
-            .block(
-                Block::default()
-                    .title(label)
-                    .borders(Borders::ALL)
-                    .style(Style::default().fg(Color::White).bg(Color::Black))
-                    .border_style(active(app, Panel::Diff).bg(Color::Black)),
-            ),
-        outer[2],
-    );
-    let keys = if class == LayoutClass::Wide {
-        "↑↓ navigate  ←→ panels  PgUp/PgDn scroll  n/N hunks  Enter inspect  d diff  c current  t tag  g goto  r restore  e editor  / search  f filters  H activity  ? help  q quit"
-    } else {
-        "↑↓ nav  ←→ panel  Enter open  / search  f filter  ? help  q quit"
-    };
-    frame.render_widget(Paragraph::new(format!("{} | {keys}", app.status)), outer[3]);
-    if app.mode != Mode::Main {
-        let popup = ratatui::layout::Rect {
-            x: area.x + 5,
-            y: area.y + 3,
-            width: area.width - 10,
-            height: area.height - 6,
-        };
-        frame.render_widget(Clear, popup);
-        let text = overlay_text_with_width(app, popup.width.saturating_sub(2) as usize);
-        frame.render_widget(
-            Paragraph::new(text)
-                .style(if app.mode == Mode::Inspect {
-                    Style::default().fg(Color::White).bg(Color::Black)
-                } else {
-                    Style::default().bg(Color::Black)
-                })
-                .scroll((
-                    match app.mode {
-                        Mode::Inspect => app.inspect_scroll,
-                        Mode::SearchResults => app.search_offset.min(u16::MAX as usize) as u16,
-                        Mode::Activity => app.activity_offset.min(u16::MAX as usize) as u16,
-                        _ => 0,
-                    },
-                    0,
-                ))
-                .block(
-                    Block::default()
-                        .title(format!(" {:?} ", app.mode))
-                        .borders(Borders::ALL)
-                        .style(Style::default().bg(Color::Black)),
-                )
-                .wrap(Wrap { trim: false }),
-            popup,
-        );
-    }
 }
 fn active(app: &App, p: Panel) -> ratatui::style::Style {
     if app.panel == p {
@@ -1375,7 +2013,7 @@ fn overlay_text_with_width(app: &App, width: usize) -> String {
             )
         }
         Mode::Inspect => {
-            let metadata = app.selected_revision().map(|revision| {
+            let metadata = app.selected_context_revision().map(|revision| {
                 format!(
                     "{} — revision {}\nTime: {}\nEditor: {}\nActor: {}\nTag: {}",
                     revision.access.path.display(),
@@ -1527,6 +2165,7 @@ mod tests {
     fn selecting_file_updates_history() {
         let (base, store) = fixture();
         let mut app = App::load(&store).unwrap();
+        app.main_tab = MainTab::ReposFiles;
         assert_eq!(app.revisions.len(), 2);
         app.move_down(&store).unwrap();
         assert_eq!(app.selected_file().unwrap().file_name().unwrap(), "b.txt");
@@ -1555,6 +2194,8 @@ mod tests {
     fn revision_navigation_and_diff_marking_are_immediate() {
         let (base, store) = fixture();
         let mut app = App::load(&store).unwrap();
+        app.main_tab = MainTab::ReposFiles;
+        app.update_diff(&store).unwrap();
         app.panel = Panel::History;
         assert!(app.diff.contains("current"));
         app.mark_diff(&store).unwrap();
@@ -1957,6 +2598,209 @@ mod tests {
             let backend = ratatui::backend::TestBackend::new(width, height);
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
             terminal.draw(|frame| draw(frame, &app)).unwrap();
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn main_tabs_default_to_timeline_and_cycle_without_losing_state() {
+        let (base, store) = fixture();
+        let mut app = App::load(&store).unwrap();
+        assert_eq!(app.main_tab, MainTab::Timeline);
+        app.activity_index = 1;
+        app.next_tab(&store).unwrap();
+        assert_eq!(app.main_tab, MainTab::ReposFiles);
+        app.tree_index = 2;
+        app.next_tab(&store).unwrap();
+        assert_eq!(app.main_tab, MainTab::Search);
+        app.input = "three".into();
+        app.previous_tab(&store).unwrap();
+        app.previous_tab(&store).unwrap();
+        assert_eq!(app.main_tab, MainTab::Timeline);
+        assert_eq!(app.activity_index, 1);
+        app.next_tab(&store).unwrap();
+        assert_eq!(app.tree_index, 2);
+        app.next_tab(&store).unwrap();
+        assert_eq!(app.input, "three");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn header_animation_reveals_once_waves_and_has_bounded_deadlines() {
+        let animation = HeaderAnimationState;
+        assert_eq!(animation.snapshot(Duration::ZERO).slogan, "");
+        assert_eq!(animation.snapshot(Duration::from_secs(2)).slogan, "backups");
+        assert_eq!(
+            animation.snapshot(Duration::from_secs(4)).slogan,
+            "backups save"
+        );
+        assert_eq!(
+            animation.snapshot(Duration::from_secs(6)).slogan,
+            "backups save lives"
+        );
+        assert!(animation.snapshot(Duration::from_millis(6_500)).wave_active);
+        assert!(!animation.snapshot(Duration::from_secs(8)).wave_active);
+        assert!(
+            animation
+                .snapshot(Duration::from_millis(67_900))
+                .wave_active
+        );
+        assert_eq!(
+            animation.snapshot(Duration::from_millis(67_900)).slogan,
+            "backups save lives"
+        );
+        assert_eq!(header_height(LayoutClass::Wide), 5);
+        assert!(header_height(LayoutClass::Medium) <= 5);
+        assert!(header_height(LayoutClass::Minimum) <= 5);
+        assert!(animation.next_delay(Duration::from_secs(8)) > Duration::from_secs(50));
+        assert!(animation.next_delay(Duration::from_millis(6_500)) <= Duration::from_millis(80));
+    }
+
+    #[test]
+    fn rainbow_colour_and_offset_are_column_deterministic() {
+        let animation = HeaderAnimationState;
+        let first = animation.snapshot(Duration::from_millis(6_060));
+        let second = animation.snapshot(Duration::from_millis(6_120));
+        assert_eq!(first.wave_offset + 1, second.wave_offset);
+        assert_ne!(
+            rainbow_colour(0, first.wave_offset),
+            rainbow_colour(1, first.wave_offset)
+        );
+        assert_eq!(
+            rainbow_colour(0, first.wave_offset + 1),
+            rainbow_colour(1, first.wave_offset)
+        );
+    }
+
+    #[test]
+    fn selected_current_revision_falls_back_to_actual_stored_change_body() {
+        let (base, store) = fixture();
+        let mut app = App::load(&store).unwrap();
+        app.main_tab = MainTab::ReposFiles;
+        app.revision_index = 0;
+        app.update_diff(&store).unwrap();
+        assert!(app.diff.contains("@@"), "{}", app.diff);
+        assert!(app.diff.contains("-two"), "{}", app.diff);
+        assert!(app.diff.contains("+three"), "{}", app.diff);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn timeline_classifies_and_filters_events_and_drives_shared_diff() {
+        let (base, store) = fixture();
+        let mut app = App::load(&store).unwrap();
+        assert!(app
+            .timeline
+            .iter()
+            .all(|event| event.kind == EventKind::Edit));
+        assert!(app
+            .timeline
+            .windows(2)
+            .all(|pair| { pair[0].revision.access.epoch >= pair[1].revision.access.epoch }));
+        app.timeline_changes_only = true;
+        assert!(app
+            .visible_timeline()
+            .iter()
+            .all(|event| event.kind.is_change()));
+        app.select_timeline(&store).unwrap();
+        assert!(matches!(
+            app.diff_context.target,
+            SelectedTarget::Timeline { .. }
+        ));
+        assert!(app.diff.contains("@@"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn timeline_truthfully_classifies_create_edit_and_access() {
+        let (base, store) = fixture();
+        let access_path = base.join("work/b.txt");
+        mutation::create_revision(&store, &access_path, "nano", b"beta\n", b"beta\n").unwrap();
+        let create_path = base.join("work/created.txt");
+        fs::write(&create_path, "born\n").unwrap();
+        mutation::create_revision(&store, &create_path, "vi", b"", b"born\n").unwrap();
+        let mut app = App::load(&store).unwrap();
+        assert!(app
+            .timeline
+            .iter()
+            .any(|event| event.kind == EventKind::Create));
+        assert!(app
+            .timeline
+            .iter()
+            .any(|event| event.kind == EventKind::Edit));
+        let access_index = app
+            .visible_timeline()
+            .iter()
+            .position(|event| event.kind == EventKind::Access)
+            .unwrap();
+        app.timeline_index = access_index;
+        app.select_timeline(&store).unwrap();
+        assert_eq!(app.diff, "No content change — file accessed only");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn search_is_a_tab_and_selection_drives_diff_without_popup() {
+        let (base, store) = fixture();
+        let mut app = App::load(&store).unwrap();
+        app.main_tab = MainTab::Search;
+        app.input = "three".into();
+        app.search(&store).unwrap();
+        assert_eq!(app.main_tab, MainTab::Search);
+        assert_eq!(app.mode, Mode::SearchResults);
+        assert!(!app.search_results.is_empty());
+        app.select_search_result(&store).unwrap();
+        assert!(matches!(
+            app.diff_context.target,
+            SelectedTarget::Search { .. }
+        ));
+        assert!(app.diff.contains("@@"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn search_matches_filename_metadata_and_handles_no_results() {
+        let (base, store) = fixture();
+        let mut app = App::load(&store).unwrap();
+        app.input = "b.txt".into();
+        app.search(&store).unwrap();
+        assert!(!app.search_results.is_empty());
+        assert!(app
+            .search_results
+            .iter()
+            .all(|result| result.path.ends_with("b.txt")));
+        assert!(app.search_results[0].preview.starts_with("filename:"));
+        app.input = "definitely-not-present".into();
+        app.search(&store).unwrap();
+        assert!(app.search_results.is_empty());
+        assert_eq!(app.diff, "No search results");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn tab_row_and_fixed_header_render_without_layout_jump() {
+        let (base, store) = fixture();
+        let app = App::load(&store).unwrap();
+        for elapsed in [
+            Duration::ZERO,
+            Duration::from_secs(2),
+            Duration::from_secs(6),
+        ] {
+            let backend = ratatui::backend::TestBackend::new(110, 30);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| draw_at(frame, &app, elapsed))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let rendered = buffer
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(rendered.contains("Timeline"));
+            assert!(rendered.contains("Repos/Files"));
+            assert!(rendered.contains("Search"));
+            assert!(rendered.contains("DIFF"));
         }
         fs::remove_dir_all(base).unwrap();
     }
