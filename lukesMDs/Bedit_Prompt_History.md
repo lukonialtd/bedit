@@ -353,3 +353,19 @@ migration. It is intentionally not a verbatim conversation transcript.
     commit only required security fixes, and create a fresh clean-HEAD review
     archive with its SHA256; continue to prohibit RC, release, push, and IDE or
     Timeline work.
+
+50. With the global sudo ticket refreshed again, repeat the complete real
+    `bedit`/`faf` adversarial matrix, cleanup verification, remaining final
+    gates, any required in-scope commit, and clean-HEAD security archive with
+    SHA256, while retaining all RC, publication, push, and IDE prohibitions.
+
+51. Freeze v1 functionality and validate a fresh, non-publishing v0.1.0 release
+    candidate from the exact reviewed HEAD: require local security/sudo,
+    concurrency, real-editor, installed-product, installer, TUI, quality,
+    artifact and hosted-CI evidence; preserve trusted-FD fail-closed policy and
+    prohibit tags, releases, uploads, pushes, feature or IDE/Timeline work.
+
+52. After refreshing sudo, explicitly authorize pushing only the current
+    candidate `main` branch so exact-SHA hosted CI and the non-publishing RC can
+    run; continue complete validation without altering tags, creating releases,
+    publishing assets, or pushing anything else.

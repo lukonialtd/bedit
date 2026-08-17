@@ -1,5 +1,3 @@
-#![cfg(target_os = "linux")]
-
 use crate::trusted_fs::TrustedDir;
 use rustix::fs::{self, FileType, Mode};
 use std::io;
