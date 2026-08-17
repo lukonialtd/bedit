@@ -4,7 +4,8 @@ Current platform status: the discovery adapter remains implemented, but its
 history-producing journeys are not a supported release boundary while the
 trusted-FD repository mutation backend is Linux-only. The historical evidence
 below characterizes discovery mechanics; current macOS CI instead validates
-read-only presentation and explicit mutation/installation failure. It must not
+library-level read-only presentation, metadata commands, and explicit
+mutation/installation failure. It must not
 be cited as current editing/history or privileged-support evidence.
 
 Stage 8D introduces a single `OpenFileDiscovery` seam. Linux retains its

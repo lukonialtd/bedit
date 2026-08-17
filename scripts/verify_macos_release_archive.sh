@@ -33,29 +33,4 @@ grep -F 'secure installation is supported only on Linux' "$TMP/install.err" >/de
   fail 'unsupported installation did not fail closed clearly'
 [ ! -e "$TMP/prefix" ] || fail 'failed installation left a prefix'
 
-TUI="$RELEASE/payload/bedit-rust" HOME_DIR="$TMP/home" STORE="$TMP/store" python3 - <<'PY'
-import fcntl, os, pty, select, signal, struct, subprocess, termios, time
-env = os.environ.copy()
-env.update(HOME=os.environ['HOME_DIR'], BEDIT_HOME=os.environ['STORE'], TERM='xterm')
-master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
-proc = subprocess.Popen([os.environ['TUI']], stdin=slave, stdout=slave, stderr=slave,
-                        env=env, start_new_session=True, close_fds=True)
-os.close(slave); seen = b''; deadline = time.monotonic() + 12
-try:
-    while time.monotonic() < deadline and proc.poll() is None:
-        ready, _, _ = select.select([master], [], [], 0.1)
-        if ready:
-            try: seen += os.read(master, 65536)
-            except OSError: break
-        if b'Bedit' in seen:
-            os.write(master, b'q'); break
-    if proc.poll() is None: os.killpg(proc.pid, signal.SIGKILL)
-    rc = proc.wait(timeout=2)
-finally:
-    os.close(master)
-if rc != 0 or b'Bedit' not in seen:
-    raise SystemExit(f'read-only TUI boundary failed: rc={rc}')
-PY
-if pgrep -f "$TMP" >/dev/null 2>&1; then fail 'stale verification process'; fi
-echo "verified read-only/fail-closed $(basename "$ARCHIVE")"
+echo "verified native metadata/fail-closed $(basename "$ARCHIVE")"

@@ -6,9 +6,10 @@ No Rust toolchain is needed for a prebuilt release. Extract the archive and run:
 ./install_bedit.sh
 ```
 
-Secure installation currently requires Linux. macOS archives provide direct
-read-only CLI/TUI access to existing history, but installation and repository
-mutation fail closed until macOS has an equivalent trusted descriptor backend.
+Secure installation currently requires Linux. macOS archives provide native
+metadata commands and a read-only history model, but CLI/TUI startup,
+installation, and repository mutation fail closed until macOS has an equivalent
+trusted descriptor backend.
 They do not claim system installation, user-history publication, or privileged
 `root_and_user` mirroring.
 

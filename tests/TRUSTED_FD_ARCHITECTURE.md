@@ -76,7 +76,7 @@ verified absent from release binaries. Linux uses `openat2` resolution
 constraints and `renameat2(RENAME_NOREPLACE)`. Non-Linux builds use an explicit
 unsupported trusted-filesystem backend, so repository mutation and installation
 fail closed until an equivalent descriptor-confined implementation exists.
-macOS release validation therefore covers native build, read-only presentation,
-bounded TUI startup, and the explicit unsupported error. It does not run or
+macOS release validation therefore covers native build, library-level read-only
+presentation, metadata commands, and the explicit unsupported error. It does not run or
 claim editor-history publication, user/system installation, or privileged
 mirroring.

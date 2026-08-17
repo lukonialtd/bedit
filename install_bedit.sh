@@ -86,6 +86,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ "$(uname -s)" != Linux ]; then
+  die 'secure installation is supported only on Linux'
+fi
+
 case ${SCOPE:-user} in user|system) ;; *) die '--scope must be user or system' ;; esac
 case ${MODE:-named} in named|transparent) ;; *) die '--mode must be named or transparent' ;; esac
 case ${SUDO_HISTORY:-root_and_user} in

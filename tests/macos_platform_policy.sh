@@ -19,4 +19,4 @@ if target/debug/bedit-rust --trusted-install-helper >"$TMP/install.out" 2>"$TMP/
 fi
 grep -Fx 'bedit: secure installation is supported only on Linux' "$TMP/install.err" >/dev/null ||
   fail 'trusted installation did not fail closed clearly'
-echo '[macos-policy][PASS] read-only presentation supported; mutation and installation fail closed'
+echo '[macos-policy][PASS] native metadata and library presentation supported; CLI mutation and installation fail closed'

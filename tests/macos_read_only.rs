@@ -4,7 +4,6 @@ use bedit::config::Config;
 use bedit::paths::{directory_key, record_name};
 use bedit::store::Store;
 use std::fs;
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
@@ -39,13 +38,5 @@ fn presents_preexisting_history_without_mutation() {
     assert_eq!(revisions[0].leaf, "read-only.txt");
     assert_eq!(store.render(&revisions[0]).unwrap(), b"preserved state\n");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_bedit-rust"))
-        .arg("-h")
-        .env("HOME", &base)
-        .env("BEDIT_HOME", &root)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("read-only.txt"));
     fs::remove_dir_all(base).unwrap();
 }

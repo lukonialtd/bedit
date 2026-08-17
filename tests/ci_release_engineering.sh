@@ -107,10 +107,10 @@ for workflow in "$CI" "$BUILD"; do
     fail "macOS workflow disables Homebrew trust checks: $workflow"
 done
 
-# macOS is a truthful read-only/runtime-build target until its trusted-FD
+# macOS is a truthful native-build/metadata target until its trusted-FD
 # mutation backend reaches Linux-equivalent security. CI must exercise supported
 # presentation surfaces and explicitly prove mutation/installation fail closed.
-grep -F 'macOS ARM64 read-only and privileged fail-closed' "$CI" >/dev/null ||
+grep -F 'macOS ARM64 native metadata and mutation fail-closed' "$CI" >/dev/null ||
   fail 'macOS CI job does not state the supported platform boundary'
 grep -F 'tests/macos_platform_policy.sh' "$CI" >/dev/null ||
   fail 'macOS CI omits the platform-policy runtime gate'

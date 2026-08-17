@@ -376,3 +376,6 @@ migration. It is intentionally not a verbatim conversation transcript.
     release tests, and documentation with supported read-only behavior versus
     explicitly fail-closed trusted-FD mutation and privileged operations; then
     push only required candidate-main fixes and rerun the non-publishing RC.
+
+54. After refreshing the global sudo ticket, retry the pending sudo-dependent
+    validation and continue the exact-candidate RC work.

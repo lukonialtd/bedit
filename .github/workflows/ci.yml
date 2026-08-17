@@ -111,7 +111,7 @@ jobs:
           cargo audit
 
   macos-runtime:
-    name: macOS ARM64 read-only and privileged fail-closed
+    name: macOS ARM64 native metadata and mutation fail-closed
     runs-on: macos-15
     timeout-minutes: 35
     steps:
@@ -124,7 +124,7 @@ jobs:
           cargo --version
       - run: cargo check --locked --all-targets
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - name: Supported read-only and explicit fail-closed policy
+      - name: Supported native metadata and explicit fail-closed policy
         run: tests/macos_platform_policy.sh
       - name: Native package and truthful archive validation
         run: |
