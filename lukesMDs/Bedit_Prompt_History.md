@@ -409,3 +409,16 @@ migration. It is intentionally not a verbatim conversation transcript.
     provenance and exact artifact coverage, then push one focused workflow
     commit and require exact-HEAD hosted CI plus a fresh non-publishing RC;
     leave the current release tag and all product/security behavior unchanged.
+
+61. Perform the final v0.1.0 publish only from exact workflow-fixed commit
+    `820162f`: confirm the old tag remains unpublished, move only that tag,
+    require every tag-workflow, concurrency, native-build, checksum,
+    provenance, publication, and artifact-verification gate, and stop without
+    patching, retrying, or manual upload on any failure.
+
+62. Keep the repository private pending its licence decision and add a narrow,
+    temporary release-policy exception for GitHub's unsupported user-owned
+    private-repository attestation persistence: retain mandatory checksums and
+    every release/security/concurrency gate, require attestation everywhere it
+    is supported, document non-equivalence clearly, push one policy-only commit,
+    run fresh exact-HEAD CI and a non-publishing RC, and leave `v0.1.0` untouched.

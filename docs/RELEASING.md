@@ -36,9 +36,10 @@ scripts/verify_release_archive.sh dist/bedit-linux-x86_64.tar.gz
    statement does not imply separate Intel editor-discovery runtime coverage.
 7. Create and push the reviewed version tag. The **Publish tagged release**
    workflow revalidates the version, reruns full gates, builds all targets,
-   verifies the complete artifact set and checksums, creates GitHub/Sigstore
-   provenance attestations, and only then creates the GitHub Release.
-8. Verify `SHA256SUMS` and provenance with GitHub CLI:
+   and verifies the complete artifact set and checksums. For supported
+   repositories it then creates GitHub/Sigstore provenance attestations before
+   creating the GitHub Release.
+8. Verify `SHA256SUMS` and, when present, provenance with GitHub CLI:
 
 ```sh
 gh attestation verify dist/bedit-linux-x86_64.tar.gz --repo OWNER/REPOSITORY
@@ -46,9 +47,24 @@ gh attestation verify dist/bedit-linux-x86_64.tar.gz --repo OWNER/REPOSITORY
 
 No private signing key is stored or required. The release workflow needs GitHub
 Actions enabled plus its declared `contents: write`, `id-token: write`, and
-`attestations: write` job permissions. If organization policy blocks OIDC or
-attestations, an administrator must allow them before tagging; do not bypass the
-failed provenance step.
+`attestations: write` job permissions.
+
+## Temporary private-repository attestation exception
+
+Bedit remains a user-owned private repository while its licence decision is
+pending. GitHub does not persist artifact attestations for user-owned private
+repositories on the current account plan. A release from exactly that repository
+class therefore records a visible workflow warning and release-note disclosure,
+then may publish without an attestation after every normal release gate and
+`SHA256SUMS` verification succeeds.
+
+This exception is not equivalent to attested provenance. `SHA256SUMS` is the
+authoritative integrity metadata for such a release and remains release-blocking.
+The keyless `actions/attest-build-provenance@v3` path remains configured for all
+other repository classes. It becomes mandatory automatically if the repository
+is public or otherwise leaves the narrow user-owned private-repository class;
+any failure on that supported path blocks publication. Other OIDC, permission,
+policy, action, or persistence failures must not use this exception.
 9. Smoke-install one downloaded published archive into an isolated prefix and
    confirm uninstall preserves history before announcing the release.
 

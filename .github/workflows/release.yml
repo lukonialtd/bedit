@@ -38,6 +38,7 @@ jobs:
           scripts/release_metadata.py verify-dist --dist dist
           (cd dist && sha256sum -c SHA256SUMS)
       - name: Create identity-backed build provenance
+        if: ${{ github.event.repository.visibility != 'private' || github.event.repository.owner.type != 'User' }}
         uses: actions/attest-build-provenance@v3
         with:
           subject-path: |
@@ -46,14 +47,30 @@ jobs:
             dist/bedit-macos-x86_64.tar.gz
             dist/bedit-macos-arm64.tar.gz
             dist/SHA256SUMS
+      - name: Record private-repository attestation policy exception
+        if: ${{ github.event.repository.visibility == 'private' && github.event.repository.owner.type == 'User' }}
+        run: |
+          cat >"$RUNNER_TEMP/bedit-attestation-policy-note.md" <<'EOF'
+          > [!WARNING]
+          > GitHub artifact attestation is unavailable for this user-owned private repository.
+          > This release is not provenance-attested. SHA256SUMS is the authoritative
+          > integrity metadata. Attestation remains configured and becomes mandatory
+          > automatically when the repository or account supports it.
+          EOF
+          echo '::warning title=Private repository attestation exception::GitHub artifact attestation is unavailable for this user-owned private repository; SHA256SUMS remains mandatory.'
+          cat "$RUNNER_TEMP/bedit-attestation-policy-note.md" >>"$GITHUB_STEP_SUMMARY"
       - name: Publish explicit version tag
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release create "$GITHUB_REF_NAME"
-          dist/bedit-linux-x86_64.tar.gz
-          dist/bedit-linux-aarch64.tar.gz
-          dist/bedit-macos-x86_64.tar.gz
-          dist/bedit-macos-arm64.tar.gz
-          dist/SHA256SUMS
-          --verify-tag --generate-notes --title "Bedit $GITHUB_REF_NAME"
+        run: |
+          set --
+          if [ -f "$RUNNER_TEMP/bedit-attestation-policy-note.md" ]; then
+            set -- --notes-file "$RUNNER_TEMP/bedit-attestation-policy-note.md"
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            dist/bedit-linux-x86_64.tar.gz \
+            dist/bedit-linux-aarch64.tar.gz \
+            dist/bedit-macos-x86_64.tar.gz \
+            dist/bedit-macos-arm64.tar.gz \
+            dist/SHA256SUMS \
+            --verify-tag --generate-notes --title "Bedit $GITHUB_REF_NAME" "$@"

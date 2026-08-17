@@ -119,6 +119,8 @@ attest_start = workflow.index(approved_action)
 publish_start = workflow.index('gh release create')
 if attest_start >= publish_start:
     raise SystemExit('release publication is not gated by successful provenance')
+attest_step_start = workflow.rindex('- name:', 0, attest_start)
+attest_step_block = workflow[attest_step_start:publish_start]
 attest_block = workflow[attest_start:publish_start]
 actual_subjects = {
     line.strip()
@@ -134,6 +136,37 @@ if 'subject-path:' not in attest_block:
     raise SystemExit('build provenance must select release subjects by exact path')
 if '${{ secrets.' in attest_block or 'private-key' in attest_block:
     raise SystemExit('release provenance must remain keyless and secret-free')
+
+supported_condition = (
+    "if: ${{ github.event.repository.visibility != 'private' || "
+    "github.event.repository.owner.type != 'User' }}"
+)
+exception_condition = (
+    "if: ${{ github.event.repository.visibility == 'private' && "
+    "github.event.repository.owner.type == 'User' }}"
+)
+if supported_condition not in attest_step_block:
+    raise SystemExit('attestation is not mandatory for every supported repository')
+if exception_condition not in workflow:
+    raise SystemExit('private user-owned repository exception is not explicit and narrow')
+if 'continue-on-error' in attest_step_block:
+    raise SystemExit('provenance failures must not be ignored')
+
+exception_start = workflow.index(exception_condition)
+exception_block = workflow[exception_start:publish_start]
+required_notice = (
+    'GitHub artifact attestation is unavailable for this user-owned private repository'
+)
+if required_notice not in exception_block:
+    raise SystemExit('private-repository release warning is missing')
+if 'bedit-attestation-policy-note.md' not in exception_block:
+    raise SystemExit('private-repository release metadata notice is missing')
+
+checksum_start = workflow.index('(cd dist && sha256sum -c SHA256SUMS)')
+if checksum_start >= attest_start or checksum_start >= exception_start:
+    raise SystemExit('checksum verification does not gate both provenance policies')
+if workflow.index('needs: full-release-gates') >= publish_start:
+    raise SystemExit('publication does not wait for all release gates')
 PY
 
 # Workflows call repository scripts instead of duplicating package/checksum layout.
