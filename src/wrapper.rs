@@ -441,9 +441,6 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
     let mut tracks = collect_tracks(&store, &spec, &args)?;
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let terminal = TerminalState::capture(interactive);
-    if interactive {
-        splash(true);
-    }
 
     install_signal_forwarding();
     RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
@@ -1205,17 +1202,6 @@ fn parse_discovery_interval(configured: Option<&str>) -> Option<Duration> {
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0)
         .map(Duration::from_secs_f64)
-}
-
-fn splash(delay: bool) {
-    banner();
-    if delay {
-        let millis = env::var("BEDIT_SPLASH_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(3000);
-        thread::sleep(Duration::from_millis(millis));
-    }
 }
 
 fn banner() {

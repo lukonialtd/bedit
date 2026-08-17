@@ -209,6 +209,13 @@ RELEASE_DIR="$TMP/extracted/bedit-linux-x86_64"
 for path in install_bedit.sh README.txt INSTALL.md LICENSE payload/bedit-rust man/man1/bedit.1; do
   [ -e "$RELEASE_DIR/$path" ] || fail "archive missing $path"
 done
+MANPAGE="$RELEASE_DIR/man/man1/bedit.1"
+grep -F '.B -ls' "$MANPAGE" >/dev/null || fail 'bedit man page omits -ls'
+grep -F 'FILE  REV  TYPE' "$MANPAGE" >/dev/null || fail 'bedit man page omits listing columns'
+! grep -i 'rust' "$MANPAGE" >/dev/null || fail 'bedit man page exposes implementation language'
+for option in '-r' '-g' '-s' '-w' '-d' '-h'; do
+  grep -F -- ".B $option" "$MANPAGE" >/dev/null || fail "bedit man page omits $option"
+done
 mkdir "$TMP/no-cargo"; printf '#!/bin/sh\nexit 99\n' >"$TMP/no-cargo/cargo"; chmod 755 "$TMP/no-cargo/cargo"
 HOME="$TMP/release-home" PATH="$TMP/no-cargo:/usr/bin:/bin" \
   "$RELEASE_DIR/install_bedit.sh" --non-interactive --scope user --prefix "$TMP/release-prefix" >/dev/null

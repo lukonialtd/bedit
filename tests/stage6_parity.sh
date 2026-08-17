@@ -145,13 +145,16 @@ grep -Fx 'terminated' "$B/work/a.txt" >/dev/null
 grep -F 'a.txt: 1 revision captured' "$B/sig.out" >/dev/null
 if kill -0 "$editor_pid" 2>/dev/null; then echo '[stage6][FAIL] editor survived wrapper termination' >&2; exit 1; fi
 
-# TTY splash has injected zero delay and exit banner precedes final summary.
+# Interactive wrappers spawn the editor without a pre-editor banner or delay.
+# The single completion banner follows editor exit and precedes the final summary.
 setup rust-tty; B="$TMP/rust-tty"
-script -qec "cd '$B/work' && BEDIT_SPLASH_MS=0 BEDIT_HOME='$B/store' HOME='$B' BEDIT_EDITOR='$TMP/bin/fake-editor' FAKE_ARGV='$B/tty.argv' FAKE_MODE=write FAKE_TARGET='$B/work/a.txt' '$R/bed-rust' a.txt" /dev/null > "$B/tty.out"
+timeout 2 script -qec "cd '$B/work' && BEDIT_SPLASH_MS=3000 BEDIT_HOME='$B/store' HOME='$B' BEDIT_EDITOR='$TMP/bin/fake-editor' FAKE_ARGV='$B/tty.argv' FAKE_MODE=write FAKE_TARGET='$B/work/a.txt' '$R/bed-rust' a.txt" /dev/null > "$B/tty.out"
 grep -i 'edits backed up by Bedit' "$B/tty.out" >/dev/null
-test "$(grep -ic 'edits backed up by Bedit' "$B/tty.out")" -ge 2
+test "$(grep -ic 'edits backed up by Bedit' "$B/tty.out")" -eq 1
+editor=$(grep -in 'editor stdout' "$B/tty.out" | tail -1 | cut -d: -f1)
 banner=$(grep -in 'edits backed up by Bedit' "$B/tty.out" | tail -1 | cut -d: -f1)
 summary=$(grep -in 'a.txt: 1 revision captured' "$B/tty.out" | tail -1 | cut -d: -f1)
+test "$editor" -lt "$banner"
 test "$banner" -lt "$summary"
 
 # Restore terminal modes even if the editor leaves them altered.

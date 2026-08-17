@@ -1,6 +1,6 @@
-Bedit — Rust revision-backed editing
+Bedit — revision-backed editing
 
-Bedit is implemented in Rust. Bare interactive `bedit` opens the terminal UI;
+Bare interactive `bedit` opens the terminal UI;
 the existing history, search, diff, tag, goto, restore, and listing CLI options
 remain available for scripts.
 

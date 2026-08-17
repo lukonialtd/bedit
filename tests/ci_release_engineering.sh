@@ -8,6 +8,13 @@ fail() { echo "[ci-release][FAIL] $*" >&2; exit 1; }
 
 METADATA="$ROOT/scripts/release_metadata.py"
 [ -x "$METADATA" ] || fail 'release metadata validator is missing'
+ARCHIVE_VERIFIER="$ROOT/scripts/verify_release_archive.sh"
+grep -F "b'BEDIT'" "$ARCHIVE_VERIFIER" >/dev/null ||
+  fail 'release archive verifier does not require the uppercase TUI marker'
+! grep -F "b'Bedit'" "$ARCHIVE_VERIFIER" >/dev/null ||
+  fail 'release archive verifier still accepts the stale mixed-case TUI marker'
+grep -F "ansi.sub(b'', seen)" "$ARCHIVE_VERIFIER" >/dev/null ||
+  fail 'release archive verifier does not inspect rendered terminal text'
 
 # Tag validation is exact and derived from Cargo.toml, not duplicated metadata.
 "$METADATA" check-tag --tag v0.1.0 >/dev/null

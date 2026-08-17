@@ -24,6 +24,9 @@ bedit \- review tracked file history, revisions, search results, and restore poi
 .BI -h " [FILE]"
 .br
 .B bedit
+.BI -ls " [.|DIR|FILE|*]"
+.br
+.B bedit
 .B --version
 .SH DESCRIPTION
 .B bedit
@@ -55,6 +58,14 @@ Diff two stored revisions.
 .TP
 .B -h, -history [FILE]
 Show history for all tracked files, or only FILE when given.
+.TP
+.B -ls [.|DIR|FILE|*]
+List stored history artifacts in the selected scope. The default scope is the
+current directory; DIR selects files directly in that directory, FILE selects
+one tracked file, and * selects all tracked paths. Output columns are
+.B FILE  REV  TYPE  WHEN  EDIT  USER,
+where TYPE identifies access metadata, a backup payload, or a diff; EDIT is the
+recorded editor and USER is the recorded actor. Rows are newest first by default.
 .SH SEARCH OUTPUT
 Search output is grouped by file and revision.
 .PP

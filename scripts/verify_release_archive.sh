@@ -30,24 +30,29 @@ for name in bedit bed bvi bnvim bnano bpico bemacs; do [ -x "$PREFIX/bin/$name" 
 
 # Exercise the real TUI in a bounded PTY using only Python's standard library.
 TUI="$PREFIX/bin/bedit" HOME_DIR="$TMP/home" STORE="$TMP/store" python3 - <<'PY'
-import fcntl, os, pty, select, signal, struct, subprocess, termios, time
+import fcntl, os, pty, re, select, signal, struct, subprocess, termios, time
 env = os.environ.copy()
 env.update(HOME=os.environ['HOME_DIR'], BEDIT_HOME=os.environ['STORE'], TERM='xterm')
 master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+# The minimum supported layout renders the product marker as literal text,
+# allowing an exact assertion after terminal control sequences are removed.
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 12, 42, 0, 0))
 proc = subprocess.Popen([os.environ['TUI']], stdin=slave, stdout=slave, stderr=slave,
                         env=env, start_new_session=True, close_fds=True)
 os.close(slave)
 deadline = time.monotonic() + 12
 seen = b''
 quit_sent = False
+ansi = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]')
+def rendered_marker():
+    return b'BEDIT' in ansi.sub(b'', seen)
 try:
     while time.monotonic() < deadline and proc.poll() is None:
         ready, _, _ = select.select([master], [], [], 0.1)
         if ready:
             try: seen += os.read(master, 65536)
             except OSError: break
-        if b'Bedit' in seen and not quit_sent:
+        if rendered_marker() and not quit_sent:
             time.sleep(0.2)
             os.write(master, b'q')
             quit_sent = True
@@ -56,7 +61,7 @@ try:
     rc = proc.wait(timeout=2)
 finally:
     os.close(master)
-if rc != 0 or b'Bedit' not in seen:
+if rc != 0 or not rendered_marker():
     raise SystemExit(f'bounded TUI verification failed: rc={rc}')
 PY
 
