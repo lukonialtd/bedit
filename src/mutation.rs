@@ -109,10 +109,10 @@ fn publish_mirror(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (uid, gid, prepared);
-        return Err(io::Error::new(
+        Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "secure privileged user-history mirroring is currently supported only on Linux; use root_only",
-        ));
+        ))
     }
     #[cfg(target_os = "linux")]
     unsafe {
