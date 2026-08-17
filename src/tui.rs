@@ -80,6 +80,12 @@ pub struct DiffContext {
     pub target: SelectedTarget,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedHistoryItem {
+    pub revision: Revision,
+    pub kind: EventKind,
+}
+
 impl Default for DiffContext {
     fn default() -> Self {
         Self {
@@ -103,11 +109,11 @@ impl HeaderAnimationState {
         let slogan = if elapsed < SLOGAN_STEP {
             ""
         } else if elapsed < SLOGAN_STEP * 2 {
-            "backups"
+            "BACKUPS"
         } else if elapsed < STARTUP_REVEAL {
-            "backups save"
+            "BACKUPS SAVE"
         } else {
-            "backups save lives"
+            "BACKUPS SAVE LIVES"
         };
         let wave_elapsed = if elapsed >= STARTUP_REVEAL && elapsed < STARTUP_REVEAL + WAVE_DURATION
         {
@@ -207,6 +213,7 @@ pub struct SearchResult {
     pub actor: String,
     pub tag: Option<String>,
     pub preview: String,
+    pub kind: EventKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +261,7 @@ pub struct App {
     pub timeline_index: usize,
     pub timeline_changes_only: bool,
     pub diff_context: DiffContext,
+    pub selected_item: Option<SelectedHistoryItem>,
     header_started: Instant,
 }
 
@@ -304,6 +312,7 @@ impl App {
             timeline_index: 0,
             timeline_changes_only: false,
             diff_context: DiffContext::default(),
+            selected_item: None,
             header_started: Instant::now(),
         };
         app.refresh(store)?;
@@ -321,15 +330,7 @@ impl App {
     }
 
     fn selected_context_revision(&self) -> Option<&Revision> {
-        match &self.diff_context.target {
-            SelectedTarget::Timeline { path, revision }
-            | SelectedTarget::Search { path, revision } => self
-                .timeline
-                .iter()
-                .map(|event| &event.revision)
-                .find(|candidate| candidate.number == *revision && candidate.access.path == *path),
-            SelectedTarget::ReposFiles { .. } | SelectedTarget::None => self.selected_revision(),
-        }
+        self.selected_item.as_ref().map(|item| &item.revision)
     }
 
     pub fn visible_timeline(&self) -> Vec<&TimelineEvent> {
@@ -350,8 +351,8 @@ impl App {
     }
 
     fn activate_tab(&mut self, store: &Store) -> io::Result<()> {
-        self.mode = if self.main_tab == MainTab::Search && !self.search_results.is_empty() {
-            Mode::SearchResults
+        self.mode = if self.main_tab == MainTab::Search {
+            Mode::SearchInput
         } else {
             Mode::Main
         };
@@ -376,6 +377,10 @@ impl App {
             path: revision.access.path.clone(),
             revision: revision.number,
         };
+        self.selected_item = Some(SelectedHistoryItem {
+            revision: revision.clone(),
+            kind,
+        });
         self.load_event_diff(store, &revision, kind)
     }
 
@@ -408,6 +413,10 @@ impl App {
             path: revision.access.path.clone(),
             revision: revision.number,
         };
+        self.selected_item = Some(SelectedHistoryItem {
+            revision: revision.clone(),
+            kind,
+        });
         self.load_event_diff(store, &revision, kind)
     }
 
@@ -616,6 +625,17 @@ impl App {
             path: right.access.path.clone(),
             revision: right.number,
         };
+        let kind = if right.diff.is_none() {
+            EventKind::Access
+        } else if store.backup(&right)?.is_empty() {
+            EventKind::Create
+        } else {
+            EventKind::Edit
+        };
+        self.selected_item = Some(SelectedHistoryItem {
+            revision: right,
+            kind,
+        });
         Ok(())
     }
     pub fn mark_diff(&mut self, store: &Store) -> io::Result<()> {
@@ -697,6 +717,13 @@ impl App {
                     actor: r.actor.clone(),
                     tag: r.tag.clone(),
                     preview,
+                    kind: if r.diff.is_none() {
+                        EventKind::Access
+                    } else if store.backup(&r)?.is_empty() {
+                        EventKind::Create
+                    } else {
+                        EventKind::Edit
+                    },
                 });
             }
         }
@@ -711,6 +738,21 @@ impl App {
         self.main_tab = MainTab::Search;
         self.mode = Mode::SearchResults;
         self.select_search_result(store)?;
+        Ok(())
+    }
+
+    fn update_incremental_search(&mut self, store: &Store) -> io::Result<()> {
+        if self.input.is_empty() {
+            self.search_results.clear();
+            self.search_index = 0;
+            self.search_offset = 0;
+            self.diff = "Enter a search query".into();
+            self.diff_context = DiffContext::default();
+            self.selected_item = None;
+        } else {
+            self.search(store)?;
+        }
+        self.mode = Mode::SearchInput;
         Ok(())
     }
     pub fn clear_search(&mut self) {
@@ -1079,9 +1121,8 @@ fn diff_panel_height(class: LayoutClass, terminal_height: u16) -> u16 {
 
 fn header_height(class: LayoutClass) -> u16 {
     match class {
-        LayoutClass::Wide => 5,
-        LayoutClass::Medium => 3,
-        LayoutClass::Minimum | LayoutClass::TooSmall => 1,
+        LayoutClass::TooSmall => 1,
+        LayoutClass::Wide | LayoutClass::Medium | LayoutClass::Minimum => 5,
     }
 }
 
@@ -1302,18 +1343,6 @@ impl TerminalGuard {
         }
         Ok(())
     }
-    fn resume(&mut self) -> io::Result<()> {
-        if !self.active {
-            crossterm::terminal::enable_raw_mode()?;
-            crossterm::execute!(
-                io::stdout(),
-                crossterm::terminal::EnterAlternateScreen,
-                crossterm::cursor::Hide
-            )?;
-            self.active = true;
-        }
-        Ok(())
-    }
 }
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
@@ -1374,7 +1403,7 @@ fn handle_key(
     app: &mut App,
     store: &Store,
     key: crossterm::event::KeyCode,
-    guard: &mut TerminalGuard,
+    _guard: &mut TerminalGuard,
 ) -> io::Result<()> {
     use crossterm::event::KeyCode::*;
     if matches!(app.mode, Mode::SearchInput | Mode::TagInput) {
@@ -1387,15 +1416,43 @@ fn handle_key(
             }
             Enter => {
                 if app.mode == Mode::SearchInput {
-                    app.search(store)?
+                    app.inspect_selected(store)?
                 } else {
                     app.tag(store)?
                 }
             }
             Backspace => {
                 app.input.pop();
+                if app.mode == Mode::SearchInput {
+                    app.update_incremental_search(store)?;
+                }
             }
-            Char(c) => app.input.push(c),
+            Up if app.mode == Mode::SearchInput => {
+                app.search_index = app.search_index.saturating_sub(1);
+                app.select_search_result(store)?;
+                app.mode = Mode::SearchInput;
+            }
+            Down if app.mode == Mode::SearchInput => {
+                app.search_index = next(app.search_index, app.search_results.len());
+                app.select_search_result(store)?;
+                app.mode = Mode::SearchInput;
+            }
+            PageDown if app.mode == Mode::SearchInput => {
+                app.search_index = next(app.search_index, app.search_results.len());
+                app.select_search_result(store)?;
+                app.mode = Mode::SearchInput;
+            }
+            PageUp if app.mode == Mode::SearchInput => {
+                app.search_index = app.search_index.saturating_sub(1);
+                app.select_search_result(store)?;
+                app.mode = Mode::SearchInput;
+            }
+            Char(c) => {
+                app.input.push(c);
+                if app.mode == Mode::SearchInput {
+                    app.update_incremental_search(store)?;
+                }
+            }
             _ => {}
         }
         return Ok(());
@@ -1526,7 +1583,6 @@ fn handle_key(
             app.restore_rendered = true;
             app.mode = Mode::ConfirmRestore
         }
-        Char('e') => open_editor(app, store, guard)?,
         Char('n') => app.next_hunk(),
         Char('N') => app.previous_hunk(),
         PageDown => {
@@ -1544,23 +1600,6 @@ fn handle_key(
         _ => {}
     }
     Ok(())
-}
-
-fn open_editor(app: &mut App, store: &Store, guard: &mut TerminalGuard) -> io::Result<()> {
-    let Some(path) = app.selected_file().map(Path::to_path_buf) else {
-        return Ok(());
-    };
-    guard.leave()?;
-    let code = crate::wrapper::main(
-        crate::wrapper::WrapperSpec {
-            editor: "vi",
-            wrapper: "bvi",
-        },
-        vec![path.display().to_string()],
-    );
-    guard.resume()?;
-    app.status = format!("Editor exited with status {code}");
-    app.refresh(store)
 }
 
 fn draw(frame: &mut ratatui::Frame, app: &App) {
@@ -1590,6 +1629,7 @@ fn draw_at(frame: &mut ratatui::Frame, app: &App, elapsed: Duration) {
         .constraints([
             Constraint::Length(header_height(class)),
             Constraint::Length(1),
+            Constraint::Length(1),
             Constraint::Min(5),
             Constraint::Length(diff_panel_height(class, area.height)),
             Constraint::Length(if class == LayoutClass::Wide { 2 } else { 1 }),
@@ -1610,18 +1650,18 @@ fn draw_at(frame: &mut ratatui::Frame, app: &App, elapsed: Duration) {
                         .bg(Color::Cyan)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::White)
+                    Style::default().fg(Color::Black)
                 };
                 [Span::styled(format!("[{label}]"), style), Span::raw(" ")]
             })
             .collect::<Vec<_>>(),
     );
-    frame.render_widget(Paragraph::new(tab_line), outer[1]);
+    frame.render_widget(Paragraph::new(tab_line), outer[2]);
 
     match app.main_tab {
-        MainTab::Timeline => render_timeline(frame, app, outer[2]),
-        MainTab::ReposFiles => render_repos_files(frame, app, outer[2]),
-        MainTab::Search => render_search(frame, app, outer[2]),
+        MainTab::Timeline => render_timeline(frame, app, outer[3]),
+        MainTab::ReposFiles => render_repos_files(frame, app, outer[3]),
+        MainTab::Search => render_search(frame, app, outer[3]),
     }
 
     let diff_lines: Vec<Line> = app
@@ -1646,14 +1686,14 @@ fn draw_at(frame: &mut ratatui::Frame, app: &App, elapsed: Duration) {
                     .style(Style::default().fg(Color::White).bg(Color::Black))
                     .border_style(active(app, Panel::Diff).bg(Color::Black)),
             ),
-        outer[3],
+        outer[4],
     );
     let keys = if class == LayoutClass::Wide {
         "Tab tabs  ↑↓ navigate  ←→ panels  PgUp/PgDn scroll  n/N hunks  Enter inspect  / search  f filter  ? help  q quit"
     } else {
         "Tab tabs  ↑↓ nav  ←→ panel  PgUp/PgDn  Enter open  q quit"
     };
-    frame.render_widget(Paragraph::new(format!("{} | {keys}", app.status)), outer[4]);
+    frame.render_widget(Paragraph::new(format!("{} | {keys}", app.status)), outer[5]);
     if !matches!(
         app.mode,
         Mode::Main | Mode::SearchInput | Mode::SearchResults | Mode::Activity
@@ -1666,13 +1706,13 @@ fn draw_at(frame: &mut ratatui::Frame, app: &App, elapsed: Duration) {
         };
         frame.render_widget(Clear, popup);
         let text = overlay_text_with_width(app, popup.width.saturating_sub(2) as usize);
+        let paragraph = if app.mode == Mode::Inspect {
+            Paragraph::new(inspect_lines(app)).style(Style::default().bg(Color::Black))
+        } else {
+            Paragraph::new(text).style(Style::default().bg(Color::Black))
+        };
         frame.render_widget(
-            Paragraph::new(text)
-                .style(if app.mode == Mode::Inspect {
-                    Style::default().fg(Color::White).bg(Color::Black)
-                } else {
-                    Style::default().bg(Color::Black)
-                })
+            paragraph
                 .scroll((
                     if app.mode == Mode::Inspect {
                         app.inspect_scroll
@@ -1721,8 +1761,9 @@ fn render_header(
         .map(|row| row.chars().count())
         .max()
         .unwrap_or(5);
-    let mut lines = Vec::with_capacity(rows.len());
-    for (row_index, row) in rows.iter().enumerate() {
+    let mut lines = Vec::with_capacity(5);
+    for row_index in 0..5 {
+        let row = rows.get(row_index).copied().unwrap_or("");
         let mut spans = Vec::new();
         for (column, character) in row.chars().enumerate() {
             let colour = if snapshot.wave_active {
@@ -1735,14 +1776,24 @@ fn render_header(
                 Style::default().fg(colour).add_modifier(Modifier::BOLD),
             ));
         }
-        if row_index == 0 && !snapshot.slogan.is_empty() {
+        if row_index == 2 && !snapshot.slogan.is_empty() {
             let available = usize::from(area.width).saturating_sub(logo_width + 1);
             if available > 0 {
                 spans.push(Span::raw(" "));
-                spans.push(Span::styled(
-                    fit(snapshot.slogan.to_owned(), available),
-                    Style::default().fg(Color::White),
-                ));
+                for (index, character) in fit(snapshot.slogan.to_owned(), available)
+                    .chars()
+                    .enumerate()
+                {
+                    let colour = if snapshot.wave_active {
+                        rainbow_colour(logo_width + 1 + index, snapshot.wave_offset)
+                    } else {
+                        Color::Black
+                    };
+                    spans.push(Span::styled(
+                        character.to_string(),
+                        Style::default().fg(colour),
+                    ));
+                }
             }
         }
         lines.push(Line::from(spans));
@@ -1840,18 +1891,7 @@ fn render_search(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::R
     let items = app
         .search_results
         .iter()
-        .map(|result| {
-            let row = format!(
-                "{}  r{}  {}  {}  {}  {}",
-                result.path.display(),
-                result.revision,
-                format_timestamp(result.epoch, now_epoch()),
-                result.editor,
-                result.actor,
-                result.preview
-            );
-            ListItem::new(fit(row, width))
-        })
+        .map(|result| ListItem::new(render_search_row(result, width)))
         .collect::<Vec<_>>();
     let title = if app.search_results.is_empty() {
         if app.input.is_empty() {
@@ -1876,6 +1916,34 @@ fn render_search(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::R
         rows[1],
         &mut state,
     );
+}
+
+fn render_search_row(result: &SearchResult, width: usize) -> String {
+    let time = format_timestamp(result.epoch, now_epoch());
+    let row = if width >= 84 {
+        format!(
+            "{time:<16} {:<6} {}  r{}  {:<7} {}",
+            result.kind.label(),
+            result.path.display(),
+            result.revision,
+            result.editor,
+            result.actor
+        )
+    } else if width >= 48 {
+        format!(
+            "{time:<8} {:<6} {}  r{}",
+            result.kind.label(),
+            result.path.display(),
+            result.revision
+        )
+    } else {
+        format!(
+            "{time:<8} {:<6} {}",
+            result.kind.label(),
+            result.path.display()
+        )
+    };
+    fit(row, width)
 }
 
 fn diff_context_label(app: &App) -> String {
@@ -1993,7 +2061,7 @@ fn overlay_text(app: &App) -> String {
 
 fn overlay_text_with_width(app: &App, width: usize) -> String {
     match app.mode {
-        Mode::Help => "↑/↓ or j/k navigate\n←/→ or h/l panels\nPgUp/PgDn scroll   n/N diff hunks\nEnter inspect/select\nd mark/compare revisions   c marked → current\nt tag   g goto rendered state   r restore backup\ne open protected editor   / historical search   f metadata filters\nH global activity   Esc back   q quit".into(),
+        Mode::Help => "↑/↓ or j/k navigate\n←/→ or h/l panels\nPgUp/PgDn scroll   n/N diff hunks\nEnter inspect/select\nd mark/compare revisions   c marked → current\nt tag   g goto rendered state   r restore backup\n/ historical search   f metadata filters\nH global activity   Esc back   q quit".into(),
         Mode::SearchInput => format!(
             "Search all rendered revisions: {}_\n\nEnter search   Esc cancel (use f before/after search for filters)",
             app.input
@@ -2024,7 +2092,7 @@ fn overlay_text_with_width(app: &App, width: usize) -> String {
                     revision.tag.as_deref().unwrap_or("—")
                 )
             }).unwrap_or_else(|| "No revision selected".into());
-            format!("{metadata}\n\n{}", numbered(&app.inspect))
+            format!("{metadata}\n\n{}\n\n-----------------------------\nDIFF\n{}", numbered(&app.inspect), app.diff)
         }
         Mode::SearchResults => search_results_text(app, width),
         Mode::Activity => activity_text(app, width),
@@ -2039,6 +2107,30 @@ fn overlay_text_with_width(app: &App, width: usize) -> String {
         ),
         Mode::Main => String::new(),
     }
+}
+
+fn inspect_lines(app: &App) -> Vec<ratatui::text::Line<'static>> {
+    use ratatui::{
+        style::{Color, Style},
+        text::{Line, Span},
+    };
+    let mut in_diff = false;
+    overlay_text_with_width(app, 110)
+        .lines()
+        .map(|line| {
+            let style = if line == "DIFF" || line == "-----------------------------" {
+                if line == "DIFF" {
+                    in_diff = true;
+                }
+                Style::default().fg(Color::Yellow).bg(Color::Black)
+            } else if in_diff {
+                style_diff_line(line)
+            } else {
+                Style::default().fg(Color::White).bg(Color::Black)
+            };
+            Line::from(Span::styled(line.to_owned(), style))
+        })
+        .collect()
 }
 
 fn selected_filter(app: &App, field: FilterField) -> &'static str {
@@ -2629,14 +2721,14 @@ mod tests {
     fn header_animation_reveals_once_waves_and_has_bounded_deadlines() {
         let animation = HeaderAnimationState;
         assert_eq!(animation.snapshot(Duration::ZERO).slogan, "");
-        assert_eq!(animation.snapshot(Duration::from_secs(2)).slogan, "backups");
+        assert_eq!(animation.snapshot(Duration::from_secs(2)).slogan, "BACKUPS");
         assert_eq!(
             animation.snapshot(Duration::from_secs(4)).slogan,
-            "backups save"
+            "BACKUPS SAVE"
         );
         assert_eq!(
             animation.snapshot(Duration::from_secs(6)).slogan,
-            "backups save lives"
+            "BACKUPS SAVE LIVES"
         );
         assert!(animation.snapshot(Duration::from_millis(6_500)).wave_active);
         assert!(!animation.snapshot(Duration::from_secs(8)).wave_active);
@@ -2647,11 +2739,11 @@ mod tests {
         );
         assert_eq!(
             animation.snapshot(Duration::from_millis(67_900)).slogan,
-            "backups save lives"
+            "BACKUPS SAVE LIVES"
         );
         assert_eq!(header_height(LayoutClass::Wide), 5);
-        assert!(header_height(LayoutClass::Medium) <= 5);
-        assert!(header_height(LayoutClass::Minimum) <= 5);
+        assert_eq!(header_height(LayoutClass::Medium), 5);
+        assert_eq!(header_height(LayoutClass::Minimum), 5);
         assert!(animation.next_delay(Duration::from_secs(8)) > Duration::from_secs(50));
         assert!(animation.next_delay(Duration::from_millis(6_500)) <= Duration::from_millis(80));
     }
@@ -2802,6 +2894,221 @@ mod tests {
             assert!(rendered.contains("Search"));
             assert!(rendered.contains("DIFF"));
         }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn common_inspect_from_every_tab_contains_content_and_the_shared_real_diff() {
+        let (base, store) = fixture();
+        let mut app = App::load(&store).unwrap();
+        for tab in [MainTab::Timeline, MainTab::ReposFiles] {
+            app.main_tab = tab;
+            if tab == MainTab::ReposFiles {
+                app.update_diff(&store).unwrap();
+            } else {
+                app.select_timeline(&store).unwrap();
+            }
+            let shared_diff = app.diff.clone();
+            app.inspect_selected(&store).unwrap();
+            let inspect = overlay_text(&app);
+            assert_eq!(app.mode, Mode::Inspect);
+            assert!(inspect.contains("Editor:"));
+            assert!(inspect.contains("Actor:"));
+            assert!(inspect.contains("DIFF"));
+            assert!(inspect.contains("@@"));
+            assert!(inspect.contains("-two"));
+            assert!(inspect.contains("+three"));
+            assert!(inspect.ends_with(&shared_diff));
+            app.back();
+        }
+        app.input = "three".into();
+        app.search(&store).unwrap();
+        let shared_diff = app.diff.clone();
+        app.inspect_selected(&store).unwrap();
+        assert_eq!(app.mode, Mode::Inspect);
+        assert!(overlay_text(&app).ends_with(&shared_diff));
+        app.move_down(&store).unwrap();
+        assert_eq!(app.inspect_scroll, 1);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn search_printable_keys_are_incremental_and_enter_is_the_only_activation() {
+        let (base, store) = fixture();
+        let mut app = App::load(&store).unwrap();
+        app.main_tab = MainTab::Search;
+        app.mode = Mode::SearchInput;
+        let mut guard = TerminalGuard { active: false };
+        for key in ['o', 'n', 'e'] {
+            handle_key(
+                &mut app,
+                &store,
+                crossterm::event::KeyCode::Char(key),
+                &mut guard,
+            )
+            .unwrap();
+            assert_eq!(app.mode, Mode::SearchInput);
+        }
+        assert_eq!(app.input, "one");
+        assert_ne!(app.mode, Mode::Inspect);
+        assert_eq!(app.diff_scroll, 0);
+
+        app.input.clear();
+        handle_key(
+            &mut app,
+            &store,
+            crossterm::event::KeyCode::Char('t'),
+            &mut guard,
+        )
+        .unwrap();
+        let broad = app.search_results.len();
+        handle_key(
+            &mut app,
+            &store,
+            crossterm::event::KeyCode::Char('w'),
+            &mut guard,
+        )
+        .unwrap();
+        assert!(app.search_results.len() <= broad);
+        assert!(render_search_row(&app.search_results[0], 100).contains("EDIT"));
+        handle_key(
+            &mut app,
+            &store,
+            crossterm::event::KeyCode::Enter,
+            &mut guard,
+        )
+        .unwrap();
+        assert_eq!(app.mode, Mode::Inspect);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn inspect_has_no_editor_or_live_file_mutation_key() {
+        let (base, store) = fixture();
+        let mut app = App::load(&store).unwrap();
+        app.inspect_selected(&store).unwrap();
+        let path = app.selected_context_revision().unwrap().access.path.clone();
+        let before = fs::read(&path).unwrap();
+        let mut guard = TerminalGuard { active: false };
+        for key in ['o', 'e'] {
+            handle_key(
+                &mut app,
+                &store,
+                crossterm::event::KeyCode::Char(key),
+                &mut guard,
+            )
+            .unwrap();
+        }
+        assert_eq!(app.mode, Mode::Inspect);
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert!(!overlay_text(&app).contains("open protected editor"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn header_slogan_blank_separator_and_black_tabs_render_as_specified() {
+        use ratatui::style::Color;
+        let (base, store) = fixture();
+        let app = App::load(&store).unwrap();
+        for (width, height) in [(110, 30), (60, 20), (42, 16)] {
+            let backend = ratatui::backend::TestBackend::new(width, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| draw_at(frame, &app, Duration::from_secs(8)))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert!((0..width).all(|x| buffer[(x, 5)].symbol() == " "));
+            assert!(buffer
+                .content()
+                .iter()
+                .filter(|cell| ["T", "i", "m", "e", "l", "n"].contains(&cell.symbol()))
+                .any(|cell| cell.fg == Color::Black));
+        }
+        let backend = ratatui::backend::TestBackend::new(110, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| draw_at(frame, &app, Duration::from_secs(8)))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let expected: Vec<_> = "BACKUPS SAVE LIVES"
+            .chars()
+            .map(|c| c.to_string())
+            .collect();
+        let slogan_x = (0..110 - expected.len() as u16)
+            .find(|start| {
+                expected
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, symbol)| buffer[(*start + offset as u16, 2)].symbol() == symbol)
+            })
+            .unwrap();
+        assert!((slogan_x..slogan_x + 18).all(|x| buffer[(x, 2)].fg == Color::Black));
+        terminal
+            .draw(|frame| draw_at(frame, &app, Duration::from_millis(6_500)))
+            .unwrap();
+        assert!((slogan_x..slogan_x + 18)
+            .any(|x| terminal.backend().buffer()[(x, 2)].fg != Color::Black));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn inspect_access_message_and_diff_semantic_colours_are_shared() {
+        use ratatui::style::Color;
+        let (base, store) = fixture();
+        let path = base.join("work/access.txt");
+        mutation::create_revision(&store, &path, "vi", b"same\n", b"same\n").unwrap();
+        let mut app = App::load(&store).unwrap();
+        let index = app
+            .visible_timeline()
+            .iter()
+            .position(|event| event.kind == EventKind::Access)
+            .unwrap();
+        app.timeline_index = index;
+        app.select_timeline(&store).unwrap();
+        app.inspect_selected(&store).unwrap();
+        assert!(overlay_text(&app).contains("No content change — file accessed only"));
+        app.diff = "--- old\n+++ new\n@@ -1 +1 @@\n-removed\n+added".into();
+        let lines = inspect_lines(&app);
+        assert_eq!(
+            lines
+                .iter()
+                .find(|line| line.to_string() == "--- old")
+                .unwrap()
+                .spans[0]
+                .style
+                .fg,
+            Some(Color::Yellow)
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .find(|line| line.to_string() == "@@ -1 +1 @@")
+                .unwrap()
+                .spans[0]
+                .style
+                .fg,
+            Some(Color::Cyan)
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .find(|line| line.to_string() == "-removed")
+                .unwrap()
+                .spans[0]
+                .style
+                .fg,
+            Some(Color::Red)
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .find(|line| line.to_string() == "+added")
+                .unwrap()
+                .spans[0]
+                .style
+                .fg,
+            Some(Color::Green)
+        );
         fs::remove_dir_all(base).unwrap();
     }
 }

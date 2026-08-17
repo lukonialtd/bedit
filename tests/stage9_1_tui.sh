@@ -42,15 +42,17 @@ child.send('d')                   # mark newest
 child.send('\x1b[Bd')            # compare with prior revision
 child.send('n')                   # next diff hunk
 child.send('/')
-child.send('three\r')             # rendered-history search
-child.expect('⟦three⟧')
-child.send('\r')                  # inspect matching revision
+child.send('three')               # incremental rendered-history search
+child.expect('SEARCH')
+child.send('\r')                  # explicitly inspect matching revision
 child.expect('Actor:')
 child.send('\x1b')                # back to search results
 child.send('\x1b')                # main
 child.send('H')
 child.expect('TIMELINE')
 child.send('\r')                  # inspect selected timeline event
+child.expect('Actor:')
+child.send('\x1b')
 child.send('?')
 child.expect('diff hunks')
 child.send('\x1b')
@@ -61,7 +63,7 @@ child.close(); log.close()
 if child.exitstatus != 0: raise SystemExit(f'TUI exited {child.exitstatus}')
 PY
 
-grep -F '⟦three⟧' "$TMP/typescript" >/dev/null || fail 'search was not exercised'
+grep -F 'SEARCH' "$TMP/typescript" >/dev/null || fail 'search was not exercised'
 grep -F 'TIMELINE' "$TMP/typescript" >/dev/null || fail 'timeline was not exercised'
 grep -F 'Actor:' "$TMP/typescript" >/dev/null || fail 'inspection metadata was not exercised'
 if pgrep -f "target/debug/bedit-rust.*$TMP" >/dev/null 2>&1; then

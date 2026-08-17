@@ -37,13 +37,13 @@ printf 'q' | timeout 5 script -qec \
   /dev/null >"$TMP/clean.out"
 grep -F 'TUI_CLEAN' "$TMP/clean.out" >/dev/null || fail 'TUI did not exit cleanly'
 
-# External editor suspension uses the shared protected wrapper, returns to the
-# alternate screen, refreshes state, and retains the editor's status message.
+# No TUI key launches an editor or mutates the selected live file.
 mkdir -p "$TMP/edit/work" "$TMP/edit/home" "$TMP/edit/store"
 printf 'one\n' >"$TMP/edit/work/a.txt"
 cat >"$TMP/fake-editor" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$FAKE_CONTENT" >"$FAKE_TARGET"
+[ -z "${FAKE_MARKER:-}" ] || : >"$FAKE_MARKER"
 exit "${FAKE_EXIT:-0}"
 EOF
 chmod 755 "$TMP/fake-editor"
@@ -51,10 +51,9 @@ FAKE_CONTENT=two FAKE_TARGET="$TMP/edit/work/a.txt" BEDIT_EDITOR="$TMP/fake-edit
   HOME="$TMP/edit/home" BEDIT_HOME="$TMP/edit/store" BEDIT_SPLASH_MS=0 \
   "$ROOT/target/debug/bed-rust" "$TMP/edit/work/a.txt" >/dev/null 2>/dev/null
 { printf 'e'; sleep 1; printf 'q'; } | timeout 5 script -qec \
-  "stty rows 24 cols 100; cd '$TMP/edit/work'; FAKE_CONTENT=three FAKE_EXIT=7 FAKE_TARGET='$TMP/edit/work/a.txt' BEDIT_EDITOR='$TMP/fake-editor' HOME='$TMP/edit/home' BEDIT_HOME='$TMP/edit/store' BEDIT_SPLASH_MS=0 TERM=xterm-256color '$BIN'" \
+  "stty rows 24 cols 100; cd '$TMP/edit/work'; FAKE_CONTENT=three FAKE_MARKER='$TMP/editor-invoked' FAKE_TARGET='$TMP/edit/work/a.txt' BEDIT_EDITOR='$TMP/fake-editor' HOME='$TMP/edit/home' BEDIT_HOME='$TMP/edit/store' BEDIT_SPLASH_MS=0 TERM=xterm-256color '$BIN'" \
   "$TMP/editor-typescript" >/dev/null
-HOME="$TMP/edit/home" BEDIT_HOME="$TMP/edit/store" "$BIN" -gbd "$TMP/edit/work/a.txt" 2 \
-  | grep -Fx 'three' >/dev/null || fail 'editor return did not publish/refresh revision'
-grep -F 'Editor exited with status 7' "$TMP/editor-typescript" >/dev/null || fail 'editor exit status not retained in UI'
+grep -Fx 'two' "$TMP/edit/work/a.txt" >/dev/null || fail 'TUI key mutated live file'
+[ ! -e "$TMP/editor-invoked" ] || fail 'TUI key launched an editor'
 
 echo '[stage9] TUI routing and lifecycle complete'

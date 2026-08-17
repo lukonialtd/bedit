@@ -15,14 +15,13 @@ Keys: Tab/Shift-Tab switch tabs, arrows or `h/j/k/l` navigate, Enter inspects
 rendered revision content,
 `d` marks comparison revisions, `c` compares the mark to current, `/` searches
 rendered history, `H` returns to Timeline, `t` tags, `g` restores the
-rendered historical state, `r` restores the historical backup, `e` opens the
-file through the shared protected `bvi` wrapper, `?` shows help, Esc cancels or
+rendered historical state, `r` restores the historical backup, `?` shows help, Esc cancels or
 returns, and `q` quits.
 
 Tag and restore actions call Rust mutation/store APIs directly. Restore/goto use
-the existing defensive preservation and revision-publication service. Opening an
-editor leaves raw/alternate-screen mode first, uses the shared wrapper/session,
-then restores the TUI and refreshes repository state. A drop guard restores raw
+the existing defensive preservation and revision-publication service. No TUI
+action launches an editor or guesses which stored or live representation to edit.
+A drop guard restores raw
 mode, cursor visibility, and the normal screen on ordinary errors and unwinding.
 The application/navigation state contains no terminal handles and is unit-tested
 independently; a bounded PTY test covers real startup, quit, CLI routing, and
