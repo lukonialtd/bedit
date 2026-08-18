@@ -1,0 +1,54 @@
+# VS Code MVP development and acceptance
+
+The extension is under `integrations/vscode`. It is a desktop Node extension
+that prefers the local UI extension host and supports local normal-user macOS
+and Linux only.
+
+Build and run the focused tests:
+
+```sh
+cargo build --locked --bin bedit-ide
+cd integrations/vscode
+npm ci --ignore-scripts
+npm test
+xvfb-run -a npm run test:integration # Linux headless host
+```
+
+For manual Extension Development Host use, build `bedit-ide`, put
+`target/debug` on `PATH` (or set the machine-scoped `bedit.integrationPath` to
+the absolute binary), open `integrations/vscode` in VS Code, and press F5.
+
+The status bar has four states: protected, pending, unavailable, and
+unsupported. Changed documents show pending; successful changed or no-op saves
+return to protected. Only unavailable protection and unsafe/untracked Save As
+show warnings. Commands are `Bedit: Show Status` and `Bedit: Restart
+Integration`.
+
+## Lifecycle evidence
+
+The real Extension Development Host test on VS Code 1.133.0 observed the
+following public API behavior:
+
+| Workflow | Boundary/result |
+| --- | --- |
+| Open existing | `onDidOpenTextDocument`; baseline only |
+| Dirty edit | `onDidChangeTextDocument`; no protocol save |
+| Explicit save/no-op/repeated | `onDidSaveTextDocument`; exact revision counts |
+| New local file | `onWillCreateFiles` before creation allowed empty-preimage registration |
+| Save All | independent `onDidSaveTextDocument` publications |
+| Rename | `onDidRenameFiles`; bookkeeping only |
+| Delete | `onDidDeleteFiles`; forget only |
+| Close | `onDidCloseTextDocument`; forget only |
+
+Unit contract tests additionally cover autosave equivalence, cancelled/failed
+save absence, non-file URIs, untrusted/remote/web hosts, process failure,
+restart, multi-file behavior, Save As rejection, and the rule that production
+extension sources never write the Bedit repository. Actual timed autosave,
+interactive untitled Save As, overwrite Save As, macOS Extension Development
+Host execution, remote hosts, and process-kill recovery remain unverified at
+this review point and are not claimed.
+
+Official API rationale follows the VS Code documentation for
+[workspace trust](https://code.visualstudio.com/api/extension-guides/workspace-trust),
+[virtual workspaces](https://code.visualstudio.com/api/extension-guides/virtual-workspaces),
+and [remote extension hosts](https://code.visualstudio.com/api/advanced-topics/remote-extensions).
