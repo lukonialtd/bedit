@@ -3010,8 +3010,19 @@ mod tests {
         for tab in [MainTab::Timeline, MainTab::ReposFiles] {
             app.main_tab = tab;
             if tab == MainTab::ReposFiles {
-                app.update_diff(&store).unwrap();
+                app.file_index = app
+                    .files
+                    .iter()
+                    .position(|path| path.file_name().unwrap() == "a.txt")
+                    .unwrap();
+                app.revision_index = 0;
+                app.refresh(&store).unwrap();
             } else {
+                app.timeline_index = app
+                    .timeline
+                    .iter()
+                    .position(|event| event.revision.leaf == "a.txt" && event.revision.number == 2)
+                    .unwrap();
                 app.select_timeline(&store).unwrap();
             }
             let shared_diff = app.diff.clone();

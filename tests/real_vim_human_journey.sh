@@ -68,6 +68,7 @@ call WaitForRevision('a.txt', 2)
 quitall
 EOF
   (cd "$WORK" && HOME="$BASE/home" BEDIT_HOME="$STORE" BEDIT_EDITOR="$VIM" \
+    BEDIT_TESTING=1 \
     BEDIT_POLL_SECS=0.01 BEDIT_DISCOVERY_SECS=0.01 \
     BEDIT_DISCOVERY_MARKER="$BASE/discovered" BEDIT_TEST_STORE="$STORE" \
     BEDIT_TEST_DISCOVERY_MARKER="$BASE/discovered" BEDIT_SESSION_TRACE="$BASE/trace" \
@@ -77,6 +78,7 @@ EOF
       [ ! -f "$BASE/discovered" ] || { echo 'discovered:' >&2; sed -n '1,40p' "$BASE/discovered" >&2; }
       echo 'access records:' >&2
       find "$STORE/access" -type f -print 2>/dev/null >&2 || true
+      find "$BASE" -maxdepth 4 -type f -print >&2 || true
       [ ! -f "$BASE/trace" ] || { echo 'session trace:' >&2; sed -n '1,80p' "$BASE/trace" >&2; }
       fail 'bounded editor journey failed'
     }
