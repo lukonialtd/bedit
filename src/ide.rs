@@ -776,4 +776,61 @@ mod tests {
         );
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn restart_rebaselines_and_concurrent_engine_writer_keeps_unique_revisions() {
+        let (root, mut session) = fixture();
+        let path = root.join("shared.txt");
+        fs::write(&path, b"one\n").unwrap();
+        hello(&mut session);
+        assert!(call(&mut session, "open", "track_existing", json!({"path":path})).ok);
+
+        let config = session.store.config().clone();
+        let thread_path = path.clone();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let writer_barrier = barrier.clone();
+        let writer = std::thread::spawn(move || {
+            writer_barrier.wait();
+            mutation::create_revision(&Store::new(config), &thread_path, "cli", b"one\n", b"cli\n")
+                .unwrap()
+                .number
+        });
+        fs::write(&path, b"ide\n").unwrap();
+        barrier.wait();
+        let ide = call(
+            &mut session,
+            "save",
+            "successful_save",
+            json!({"path":path,"save_id":"concurrent"}),
+        );
+        let cli_number = writer.join().unwrap();
+        let ide_number = ide.result.unwrap()["revision"].as_u64().unwrap();
+        assert_ne!(cli_number, ide_number);
+        assert_eq!(session.store.revisions().unwrap().len(), 2);
+
+        let mut restarted = Session::new(Store::new(session.store.config().clone()));
+        hello(&mut restarted);
+        assert!(
+            call(
+                &mut restarted,
+                "reopen",
+                "track_existing",
+                json!({"path":path})
+            )
+            .ok
+        );
+        assert_eq!(restarted.store.revisions().unwrap().len(), 2);
+        fs::write(&path, b"after restart\n").unwrap();
+        assert!(
+            call(
+                &mut restarted,
+                "after",
+                "successful_save",
+                json!({"path":path,"save_id":"after-restart"})
+            )
+            .ok
+        );
+        assert_eq!(restarted.store.revisions().unwrap().len(), 3);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
