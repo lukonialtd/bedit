@@ -167,6 +167,8 @@ struct DirectoryEventDiscovery {
     watches: HashMap<i32, PathBuf>,
     #[cfg(target_os = "macos")]
     watches: HashMap<PathBuf, std::collections::HashSet<PathBuf>>,
+    #[cfg(target_os = "macos")]
+    pending_initial: Vec<DirectoryEvent>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -284,6 +286,7 @@ impl DirectoryEventDiscovery {
     fn new(tracks: &[Track]) -> io::Result<Self> {
         let mut discovery = Self {
             watches: HashMap::new(),
+            pending_initial: Vec::new(),
         };
         if let Ok(cwd) = env::current_dir() {
             discovery.watch(&cwd);
@@ -302,11 +305,16 @@ impl DirectoryEventDiscovery {
             return;
         }
         let known = directory_entries(&directory).unwrap_or_default();
+        self.pending_initial
+            .extend(known.iter().map(|name| DirectoryEvent {
+                path: directory.join(name),
+                created: false,
+            }));
         self.watches.insert(directory, known);
     }
 
     fn drain(&mut self) -> io::Result<Vec<DirectoryEvent>> {
-        let mut result = Vec::new();
+        let mut result = std::mem::take(&mut self.pending_initial);
         for (directory, known) in &mut self.watches {
             let current = directory_entries(directory)?;
             result.extend(current.difference(known).map(|name| DirectoryEvent {
@@ -1824,6 +1832,10 @@ mod tests {
             baseline: b"before\n".to_vec(),
         }];
         let mut discovery = DirectoryEventDiscovery::new(&tracks).unwrap();
+        let initial_events = discovery.drain().unwrap();
+        assert!(initial_events
+            .iter()
+            .any(|event| event.path == base.join("a.txt") && !event.created));
         assert!(discovery.drain().unwrap().is_empty());
 
         let added = base.join("b.txt");
