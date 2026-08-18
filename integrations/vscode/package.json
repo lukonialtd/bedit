@@ -5,16 +5,26 @@
   "version": "0.1.0",
   "publisher": "bedit",
   "license": "GPL-3.0-or-later",
-  "engines": { "vscode": "^1.105.0" },
-  "categories": ["Other"],
-  "extensionKind": ["ui"],
+  "engines": {
+    "vscode": "^1.105.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
   "main": "./out/extension.js",
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
       "description": "Bedit protection starts only after the workspace is trusted.",
-      "restrictedConfigurations": ["bedit.integrationPath"]
+      "restrictedConfigurations": [
+        "bedit.integrationPath"
+      ]
     },
     "virtualWorkspaces": {
       "supported": false,
@@ -23,8 +33,14 @@
   },
   "contributes": {
     "commands": [
-      { "command": "bedit.showStatus", "title": "Bedit: Show Status" },
-      { "command": "bedit.restartIntegration", "title": "Bedit: Restart Integration" }
+      {
+        "command": "bedit.showStatus",
+        "title": "Bedit: Show Status"
+      },
+      {
+        "command": "bedit.restartIntegration",
+        "title": "Bedit: Restart Integration"
+      }
     ],
     "configuration": {
       "title": "Bedit",
@@ -48,7 +64,9 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/vscode": "^1.125.0",
+    "@types/ws": "^8.18.1",
     "@vscode/test-electron": "2.5.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "ws": "^8.21.3"
   }
 }

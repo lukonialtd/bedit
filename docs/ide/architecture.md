@@ -41,24 +41,26 @@ not changed in this branch.
 
 ## Save state machine
 
-`track_existing` reads the open baseline without publication. Dirty events are
-UI state only. `onDidSaveTextDocument` sends `successful_save`, which rereads
-the local file and publishes exactly when bytes differ. A successful publish
-advances the baseline; a failed publish does not. Autosave and Save All use the
-same event and therefore the same operation. Close/delete call `forget` and
-publish nothing. Rename moves an unchanged baseline and rejects changed
-destination bytes.
+`track_existing` receives an immutable open-time baseline without publication.
+Dirty events are UI state only. `onDidSaveTextDocument` synchronously captures
+persisted bytes and sends them with `successful_save`. The agent publishes only
+those supplied bytes. A successful publish advances the baseline; a failed
+publish does not. Per-path queues order open, save, rename, and close while
+unrelated files proceed independently. Autosave and Save All use the same event.
+Close/delete call `forget` and publish nothing.
 
 New-file safety requires `onWillCreateFiles` to register `track_new` while the
 destination is absent. `onDidCreateFiles` is too late and is observational
 only. The Extension Development Host acceptance proves this path for a file
 created through `WorkspaceEdit.createFile`, followed by its first save.
 
-Interactive untitled Save As and overwrite Save As do not expose a proven
-destination-preimage lifecycle in the current acceptance harness. An untitled
-save is allowed only when the destination was already registered by the
-pre-create event; otherwise the client warns and publishes nothing. Full Save
-As protection is not claimed.
+VS Code 1.133 acceptance proves interactive untitled and existing-file Save As
+to a new destination emit `onWillCreateFiles` before creation, followed by a
+destination file open, will-save, and did-save. Overwrite Save As emits no
+create event, but opens the destination file URI while its pre-overwrite bytes
+are still readable, before will-save and did-save. The extension synchronously
+captures that open event's bytes and supplies them to `track_existing`; no
+`TextDocument` object-identity correlation is used.
 
 ## Remote bridge status
 

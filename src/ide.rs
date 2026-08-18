@@ -193,7 +193,7 @@ impl Session {
                     "track_existing": true, "track_new": true, "save": true,
                     "rename": true, "forget": true, "history": true,
                     "revision_read": true, "restore": true,
-                    "save_as_overwrite": false, "remote_files": false,
+                    "save_as_overwrite": true, "remote_files": false,
                     "privileged": false
                 }),
             ),
@@ -223,9 +223,9 @@ impl Session {
             Ok(path) => path,
             Err(error) => return error.with_id(&request.id),
         };
-        let baseline = match fs::read(&path) {
+        let baseline = match save_content(&request.params) {
             Ok(bytes) => bytes,
-            Err(error) => return io_failure(&request.id, "read_failed", error),
+            Err(error) => return error.with_id(&request.id),
         };
         self.tracks.insert(
             path.clone(),
@@ -694,6 +694,15 @@ mod tests {
             }
         })
     }
+    fn tracked(path: &Path, bytes: &[u8]) -> Value {
+        json!({
+            "path": path,
+            "content": {
+                "encoding": "base64",
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes)
+            }
+        })
+    }
 
     #[test]
     fn save_contract_and_request_idempotency() {
@@ -701,7 +710,15 @@ mod tests {
         let path = root.join("file.txt");
         fs::write(&path, b"one\n").unwrap();
         hello(&mut session);
-        assert!(call(&mut session, "open", "track_existing", json!({"path":path})).ok);
+        assert!(
+            call(
+                &mut session,
+                "open",
+                "track_existing",
+                tracked(&path, b"one\n")
+            )
+            .ok
+        );
         assert_eq!(session.store.revisions().unwrap().len(), 0);
         fs::write(&path, b"two\n").unwrap();
         let first = call(
@@ -873,7 +890,15 @@ mod tests {
         let path = root.join("shared.txt");
         fs::write(&path, b"one\n").unwrap();
         hello(&mut session);
-        assert!(call(&mut session, "open", "track_existing", json!({"path":path})).ok);
+        assert!(
+            call(
+                &mut session,
+                "open",
+                "track_existing",
+                tracked(&path, b"one\n")
+            )
+            .ok
+        );
 
         let config = session.store.config().clone();
         let thread_path = path.clone();
@@ -905,7 +930,7 @@ mod tests {
                 &mut restarted,
                 "reopen",
                 "track_existing",
-                json!({"path":path})
+                tracked(&path, b"ide\n")
             )
             .ok
         );
@@ -928,13 +953,20 @@ mod tests {
     fn supplied_save_bytes_preserve_every_intermediate_state_and_client_metadata() {
         let (root, mut session) = fixture();
         let path = root.join("rapid.txt");
-        fs::write(&path, b"zero\n").unwrap();
-        hello(&mut session);
-        assert!(call(&mut session, "open", "track_existing", json!({"path":path})).ok);
-
-        // The live pathname is already at the final state before any queued
-        // request is processed. Each request must still publish its own bytes.
         fs::write(&path, b"three\n").unwrap();
+        hello(&mut session);
+        assert!(
+            call(
+                &mut session,
+                "open",
+                "track_existing",
+                tracked(&path, b"zero\n")
+            )
+            .ok
+        );
+
+        // Both the open baseline and each queued save are supplied immutable
+        // bytes; the live pathname is already at the final state throughout.
         for (id, bytes) in [
             ("rapid-1", b"one\n".as_slice()),
             ("rapid-2", b"two\n".as_slice()),

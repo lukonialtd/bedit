@@ -8,7 +8,6 @@ export interface NoticeSink { status(state: ProtectionState, detail: string): vo
 export class ProtectionController {
   private tracked = new Set<string>();
   private pendingNew = new Set<string>();
-  private untitledWillSave = new WeakSet<object>();
   private saveSequence = 0;
   private generation = 0;
   private queues = new Map<string, Promise<void>>();
@@ -26,11 +25,21 @@ export class ProtectionController {
     this.publishHostState();
   }
 
-  async opened(file: FileRef): Promise<void> {
+  async whenIdle(): Promise<void> {
+    while (this.queues.size > 0) {
+      await Promise.all([...new Set(this.queues.values())]);
+    }
+  }
+
+  async opened(file: FileRef, persistedBytes: Uint8Array): Promise<void> {
     if (!this.supports(file)) return;
+    const immutableBytes = Buffer.from(persistedBytes);
     await this.enqueue(file.path, async (generation, integration) => {
       if (this.tracked.has(file.path)) return;
-      await this.call(generation, integration, 'track_existing', { path: file.path }, () => {
+      await this.call(generation, integration, 'track_existing', {
+        path: file.path,
+        content: { encoding: 'base64', data: immutableBytes.toString('base64') }
+      }, () => {
         this.tracked.add(file.path);
         this.sink.status('protected', file.path);
       });
@@ -39,10 +48,6 @@ export class ProtectionController {
 
   changed(file: FileRef): void {
     if (this.supports(file) && this.tracked.has(file.path)) this.sink.status('pending', file.path);
-  }
-
-  willSave(file: FileRef): void {
-    if (file.scheme === 'untitled') this.untitledWillSave.add(file.key);
   }
 
   async willCreate(paths: string[]): Promise<void> {
@@ -62,16 +67,9 @@ export class ProtectionController {
 
   async saved(file: FileRef, persistedBytes: Uint8Array): Promise<void> {
     if (!this.supports(file)) return;
-    const wasUntitled = this.untitledWillSave.has(file.key);
-    this.untitledWillSave.delete(file.key);
     const immutableBytes = Buffer.from(persistedBytes);
     const saveId = `vscode-save-${process.pid}-${++this.saveSequence}`;
     await this.enqueue(file.path, async (generation, integration) => {
-      if (wasUntitled && !this.pendingNew.has(file.path)) {
-        this.sink.status('unsupported', 'Save As destination preimage was not captured');
-        this.sink.failure('Bedit could not protect this Save As because VS Code did not expose the destination before overwrite.');
-        return;
-      }
       if (!this.tracked.has(file.path)) {
         this.sink.status('unsupported', 'Untracked save destination');
         this.sink.failure('Bedit did not publish history for an untracked save destination.');

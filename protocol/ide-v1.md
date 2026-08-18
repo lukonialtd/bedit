@@ -22,7 +22,7 @@ in revision metadata (for example `vscode`, `jetbrains`, or `xcode`); it cannot
 select or influence trusted actor identity. Methods are:
 
 - `capabilities`, `health`
-- `track_existing {path}` and `track_new {path}`
+- `track_existing {path, content: {encoding: "base64", data}}` and `track_new {path}`
 - `successful_save {path, save_id, content: {encoding: "base64", data}}`
 - `rename {old_path, new_path}` and `forget {path}`
 - `history {path}`, `revision_read {path, revision}`
@@ -34,12 +34,13 @@ Bedit resolves them from the process environment. Revision content is returned
 as base64.
 
 Session state records only the pre-save bytes needed to call the existing
-mutation engine. Open, dirty changes, no-op saves, rename, forget/close, and
-delete publish nothing. A changed successful save publishes the immutable bytes
-supplied for that event, never a later reread of the pathname, and advances the
-baseline only after publication succeeds. `track_new` is accepted only
-while the destination does not exist and establishes an empty preimage.
-Overwrite Save As is unsupported in v1 unless a client captured and registered
-the destination before overwrite; the v1 capabilities response therefore says
-`save_as_overwrite: false`. Remote files, privileged editing, virtual files,
+mutation engine. `track_existing` binds immutable client-captured open bytes;
+the process never races a later pathname reread for that baseline. Open, dirty
+changes, no-op saves, rename, forget/close, and delete publish nothing. A changed
+successful save publishes the immutable bytes supplied for that event and
+advances the baseline only after publication succeeds. `track_new` is accepted
+only while the destination does not exist and establishes an empty preimage.
+Overwrite Save As is supported only when a client captures and registers the
+destination before overwrite; the v1 capabilities response says
+`save_as_overwrite: true`. Remote files, privileged editing, virtual files,
 native Windows, and web clients are unsupported and fail closed at the client.

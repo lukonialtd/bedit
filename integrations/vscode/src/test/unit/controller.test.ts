@@ -45,7 +45,7 @@ const waitForCalls = async (api: FakeIntegration, count: number): Promise<void> 
 
 test('open and dirty do not save; changed, repeated, no-op and autosave share one boundary', async () => {
   const api = new FakeIntegration(); const sink = new Sink(); const c = new ProtectionController(api, local, sink);
-  await c.opened(file('/tmp/a')); c.changed(file('/tmp/a'));
+  await c.opened(file('/tmp/a'), Buffer.from('baseline')); c.changed(file('/tmp/a'));
   assert.deepEqual(api.calls.map(call => call.method), ['track_existing']);
   await c.saved(file('/tmp/a'), Buffer.from('one')); await c.saved(file('/tmp/a'), Buffer.from('two')); await c.saved(file('/tmp/a'), Buffer.from('three'));
   assert.deepEqual(api.calls.map(call => call.method), ['track_existing', 'successful_save', 'successful_save', 'successful_save']);
@@ -54,54 +54,54 @@ test('open and dirty do not save; changed, repeated, no-op and autosave share on
 
 test('Save All publishes independently for multiple tracked files', async () => {
   const api = new FakeIntegration(); const c = new ProtectionController(api, local, new Sink());
-  await c.opened(file('/tmp/a')); await c.opened(file('/tmp/b'));
+  await c.opened(file('/tmp/a'), Buffer.from('a0')); await c.opened(file('/tmp/b'), Buffer.from('b0'));
   await Promise.all([c.saved(file('/tmp/a'), Buffer.from('a')), c.saved(file('/tmp/b'), Buffer.from('b'))]);
   assert.deepEqual(api.calls.filter(call => call.method === 'successful_save').map(call => call.params.path).sort(), ['/tmp/a', '/tmp/b']);
 });
 
 test('new first save requires pre-create empty-preimage registration', async () => {
   const api = new FakeIntegration(); const sink = new Sink(); const key = {}; const c = new ProtectionController(api, local, sink);
-  c.willSave({ scheme: 'untitled', path: '', key });
   await c.willCreate(['/tmp/new']);
   await c.saved(file('/tmp/new', key), Buffer.from('new'));
   assert.deepEqual(api.calls.map(call => call.method), ['track_new', 'successful_save']);
 });
 
-test('Save As overwrite fails closed without a captured destination preimage', async () => {
-  const api = new FakeIntegration(); const sink = new Sink(); const key = {}; const c = new ProtectionController(api, local, sink);
-  c.willSave({ scheme: 'untitled', path: '', key });
-  await c.saved(file('/tmp/existing', key), Buffer.from('overwrite'));
-  assert.equal(api.calls.length, 0); assert.equal(sink.states.at(-1)?.[0], 'unsupported'); assert.equal(sink.failures.length, 1);
+test('Save As overwrite binds the destination preimage captured at open', async () => {
+  const api = new FakeIntegration(); const c = new ProtectionController(api, local, new Sink());
+  await c.opened(file('/tmp/existing'), Buffer.from('destination preimage'));
+  await c.saved(file('/tmp/existing'), Buffer.from('overwrite'));
+  assert.equal(Buffer.from(((api.calls[0].params.content as ProtocolResult).data) as string, 'base64').toString(), 'destination preimage');
+  assert.deepEqual(api.calls.map(call => call.method), ['track_existing', 'successful_save']);
 });
 
 test('rename, delete, and close are bookkeeping only', async () => {
   const api = new FakeIntegration(); const c = new ProtectionController(api, local, new Sink());
-  await c.opened(file('/tmp/a')); await c.renamed('/tmp/a', '/tmp/b'); await c.deleted('/tmp/b');
-  await c.opened(file('/tmp/c')); await c.closed(file('/tmp/c'));
+  await c.opened(file('/tmp/a'), Buffer.from('a')); await c.renamed('/tmp/a', '/tmp/b'); await c.deleted('/tmp/b');
+  await c.opened(file('/tmp/c'), Buffer.from('c')); await c.closed(file('/tmp/c'));
   assert.deepEqual(api.calls.map(call => call.method), ['track_existing', 'rename', 'forget', 'track_existing', 'forget']);
 });
 
 test('non-file, untrusted, remote, web, and unavailable states fail closed', async () => {
   for (const host of [{ trusted: false, remote: false, web: false }, { trusted: true, remote: true, web: false }, { trusted: true, remote: false, web: true }]) {
     const api = new FakeIntegration(); const sink = new Sink(); const c = new ProtectionController(api, host, sink);
-    await c.opened(file('/tmp/a')); assert.equal(api.calls.length, 0); assert.equal(sink.states[0][0], 'unsupported');
+    await c.opened(file('/tmp/a'), Buffer.from('a')); assert.equal(api.calls.length, 0); assert.equal(sink.states[0][0], 'unsupported');
   }
   const api = new FakeIntegration(); const sink = new Sink(); const c = new ProtectionController(api, local, sink);
-  await c.opened({ scheme: 'git', path: '/tmp/a', key: {} }); assert.equal(api.calls.length, 0); assert.equal(sink.states.at(-1)?.[0], 'unsupported');
+  await c.opened({ scheme: 'git', path: '/tmp/a', key: {} }, new Uint8Array()); assert.equal(api.calls.length, 0); assert.equal(sink.states.at(-1)?.[0], 'unsupported');
   const unavailable = new Sink(); new ProtectionController(undefined, local, unavailable); assert.equal(unavailable.states[0][0], 'unavailable');
 });
 
 test('process failure degrades protection and restart clears session tracking', async () => {
   const api = new FakeIntegration(); const sink = new Sink(); const c = new ProtectionController(api, local, sink);
-  await c.opened(file('/tmp/a')); api.fail = true; await c.saved(file('/tmp/a'), Buffer.from('save'));
+  await c.opened(file('/tmp/a'), Buffer.from('a')); api.fail = true; await c.saved(file('/tmp/a'), Buffer.from('save'));
   assert.equal(sink.states.at(-1)?.[0], 'unavailable'); assert.equal(sink.failures.length, 1);
-  const restarted = new FakeIntegration(); c.replaceIntegration(restarted); await c.opened(file('/tmp/a'));
+  const restarted = new FakeIntegration(); c.replaceIntegration(restarted); await c.opened(file('/tmp/a'), Buffer.from('a'));
   assert.deepEqual(restarted.calls.map(call => call.method), ['track_existing']);
 });
 
 test('failed or cancelled save has no publication boundary', async () => {
   const api = new FakeIntegration(); const c = new ProtectionController(api, local, new Sink()); const target = file('/tmp/a');
-  await c.opened(target); c.changed(target); c.willSave(target);
+  await c.opened(target, Buffer.from('a')); c.changed(target);
   assert.deepEqual(api.calls.map(call => call.method), ['track_existing']);
 });
 
@@ -114,7 +114,7 @@ test('production extension never writes the Bedit repository directly', async ()
 test('a save waits for delayed existing-file tracking', async () => {
   const api = new ControlledIntegration(); const c = new ProtectionController(api, local, new Sink());
   const tracking = api.block('track_existing', '/tmp/a');
-  const opening = c.opened(file('/tmp/a'));
+  const opening = c.opened(file('/tmp/a'), Buffer.from('baseline'));
   const saving = c.saved(file('/tmp/a'), Buffer.from('persisted'));
   await waitForCalls(api, 1);
   assert.deepEqual(api.calls.map(call => call.method), ['track_existing']);
@@ -124,7 +124,7 @@ test('a save waits for delayed existing-file tracking', async () => {
 });
 
 test('two delayed and three rapid saves retain ordered immutable bytes', async () => {
-  const api = new ControlledIntegration(); const c = new ProtectionController(api, local, new Sink()); await c.opened(file('/tmp/a'));
+  const api = new ControlledIntegration(); const c = new ProtectionController(api, local, new Sink()); await c.opened(file('/tmp/a'), Buffer.from('baseline'));
   const firstGate = api.block('successful_save', '/tmp/a');
   const first = c.saved(file('/tmp/a'), Buffer.from('one'));
   const mutable = Buffer.from('two'); const second = c.saved(file('/tmp/a'), mutable); mutable.fill(0);
@@ -142,7 +142,7 @@ test('two delayed and three rapid saves retain ordered immutable bytes', async (
 
 test('interleaved files proceed independently', async () => {
   const api = new ControlledIntegration(); const c = new ProtectionController(api, local, new Sink());
-  await Promise.all([c.opened(file('/tmp/a')), c.opened(file('/tmp/b'))]);
+  await Promise.all([c.opened(file('/tmp/a'), Buffer.from('a0')), c.opened(file('/tmp/b'), Buffer.from('b0'))]);
   const blockedA = api.block('successful_save', '/tmp/a');
   const a = c.saved(file('/tmp/a'), Buffer.from('a'));
   const b = c.saved(file('/tmp/b'), Buffer.from('b'));
@@ -153,9 +153,9 @@ test('interleaved files proceed independently', async () => {
 
 test('restart detaches pending old-agent work before retracking', async () => {
   const oldApi = new ControlledIntegration(); const sink = new Sink(); const c = new ProtectionController(oldApi, local, sink);
-  const oldTracking = oldApi.block('track_existing', '/tmp/a'); const stale = c.opened(file('/tmp/a'));
+  const oldTracking = oldApi.block('track_existing', '/tmp/a'); const stale = c.opened(file('/tmp/a'), Buffer.from('old'));
   const newApi = new FakeIntegration(); c.replaceIntegration(newApi);
-  await c.opened(file('/tmp/a')); oldTracking.resolve({}); await stale;
+  await c.opened(file('/tmp/a'), Buffer.from('new')); oldTracking.resolve({}); await stale;
   await c.saved(file('/tmp/a'), Buffer.from('new session'));
   assert.deepEqual(newApi.calls.map(call => call.method), ['track_existing', 'successful_save']);
   assert.equal(sink.failures.length, 0);

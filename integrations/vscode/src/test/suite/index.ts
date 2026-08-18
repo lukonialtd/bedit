@@ -1,19 +1,94 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import * as vscode from 'vscode';
+import WebSocket from 'ws';
 
-const delay = (ms = 150): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 const root = process.env.BEDIT_EDH_ROOT!;
 const workspace = join(root, 'workspace');
 const access = join(process.env.BEDIT_HOME!, 'access');
 
 function revisionCount(): number { return existsSync(access) ? readdirSync(access).filter(name => name.endsWith('::_::a')).length : 0; }
+interface BeditTestApi { whenIdle(): Promise<void>; statusDetail(): string }
+let bedit: BeditTestApi;
+let cdp: Cdp;
+async function settle(): Promise<void> { await bedit.whenIdle(); }
+async function waitFor(condition: () => boolean | Promise<boolean>, message: string): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    if (await condition()) return;
+    await new Promise<void>(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error(message);
+}
+class Cdp {
+  private nextId = 0;
+  private pending = new Map<number, (value: unknown) => void>();
+  private constructor(private readonly socket: WebSocket) {
+    socket.on('message', data => {
+      const message = JSON.parse(data.toString()) as { id?: number; result?: unknown; error?: unknown };
+      if (message.id !== undefined) { this.pending.get(message.id)?.(message.error ?? message.result); this.pending.delete(message.id); }
+    });
+  }
+  static async connect(): Promise<Cdp> {
+    let endpoint = '';
+    await waitFor(async () => {
+      try {
+        const pages = await (await fetch(`http://127.0.0.1:${process.env.BEDIT_CDP_PORT}/json/list`)).json() as Array<{ type: string; url: string; title: string; webSocketDebuggerUrl: string }>;
+        endpoint = pages.find(page => page.type === 'page' && page.url.includes('workbench'))?.webSocketDebuggerUrl ?? '';
+        return !!endpoint;
+      } catch { return false; }
+    }, 'VS Code DevTools endpoint was unavailable');
+    const socket = new WebSocket(endpoint);
+    await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+    return new Cdp(socket);
+  }
+  command(method: string, params: object = {}): Promise<unknown> {
+    const id = ++this.nextId;
+    return new Promise(resolve => { this.pending.set(id, resolve); this.socket.send(JSON.stringify({ id, method, params })); });
+  }
+  async evaluate(expression: string): Promise<unknown> {
+    const response = await this.command('Runtime.evaluate', { expression, returnByValue: true }) as { result?: { value?: unknown } };
+    return response.result?.value;
+  }
+  async waitFor(expression: string, message: string): Promise<void> {
+    await waitFor(async () => Boolean(await this.evaluate(expression)), message);
+  }
+  async replaceText(value: string): Promise<void> {
+    await this.evaluate(`document.activeElement.select()`);
+    await this.command('Input.insertText', { text: value });
+  }
+  dispose(): void { this.socket.close(); }
+}
 async function open(name: string): Promise<vscode.TextDocument> {
   const document = await vscode.workspace.openTextDocument(vscode.Uri.file(join(workspace, name)));
   await vscode.window.showTextDocument(document);
-  await delay();
+  await settle();
   return document;
+}
+
+async function saveAs(target?: string, confirmOverwrite = false): Promise<string> {
+  await cdp.waitFor(`!document.activeElement?.getAttribute('aria-label')?.startsWith('Folder path')`, 'previous Save As picker did not close');
+  const operation = vscode.commands.executeCommand('workbench.action.files.saveAs');
+  await cdp.waitFor(`document.activeElement?.getAttribute('aria-label')?.startsWith('Folder path')`, 'Save As folder picker did not receive focus');
+  if (target) {
+    await cdp.waitFor(`document.activeElement?.value?.endsWith(${JSON.stringify(`/${target.split(sep).at(-1)}`)})`, 'Save As picker did not finish initializing the source basename');
+  }
+  const current = await cdp.evaluate(`document.activeElement.value`);
+  if (typeof current !== 'string') throw new Error('Save As picker did not expose a destination path');
+  const chosenTarget = target ?? current;
+  if (target) {
+    await cdp.replaceText(chosenTarget);
+    await cdp.waitFor(`document.activeElement?.value === ${JSON.stringify(chosenTarget)}`, `Save As did not accept destination ${chosenTarget}`);
+  }
+  await cdp.evaluate(`Array.from(document.querySelectorAll('[role="button"]')).find(button => button.offsetParent !== null && button.textContent?.trim() === 'OK')?.click()`);
+  if (confirmOverwrite) {
+    await cdp.waitFor(`/already exists/i.test(document.activeElement?.getAttribute('aria-label') || '')`, 'overwrite confirmation did not appear');
+    await cdp.evaluate(`Array.from(document.querySelectorAll('[role="button"]')).find(button => button.offsetParent !== null && button.textContent?.trim() === 'OK')?.click()`);
+  }
+  await operation;
+  await cdp.waitFor(`!document.activeElement?.getAttribute('aria-label')?.startsWith('Folder path')`, 'Save As picker did not close');
+  await settle();
+  return vscode.window.activeTextEditor?.document.uri.fsPath ?? chosenTarget;
 }
 async function append(document: vscode.TextDocument, text: string): Promise<void> {
   const edit = new vscode.WorkspaceEdit();
@@ -24,21 +99,23 @@ async function append(document: vscode.TextDocument, text: string): Promise<void
 export async function run(): Promise<void> {
   const extension = vscode.extensions.getExtension('bedit.bedit-vscode');
   assert.ok(extension, 'development extension is installed');
-  await extension.activate();
+  bedit = await extension.activate() as BeditTestApi;
+  cdp = await Cdp.connect();
+  await vscode.workspace.getConfiguration('files').update('simpleDialog.enable', true, vscode.ConfigurationTarget.Global);
 
   const existing = await open('existing.txt');
   assert.equal(revisionCount(), 0, 'open creates no revision');
   await append(existing, 'changed\n');
   assert.equal(revisionCount(), 0, 'dirty creates no revision');
   assert.equal(await existing.save(), true);
-  await delay();
+  await settle();
   assert.equal(revisionCount(), 1, 'successful changed save creates one revision');
   assert.equal(await existing.save(), true);
-  await delay();
+  await settle();
   assert.equal(revisionCount(), 1, 'successful no-op save creates no revision');
   await append(existing, 'again\n');
   assert.equal(await existing.save(), true);
-  await delay();
+  await settle();
   assert.equal(revisionCount(), 2, 'repeated changed save creates one more revision');
 
   const createdUri = vscode.Uri.file(join(workspace, 'created.txt'));
@@ -47,7 +124,7 @@ export async function run(): Promise<void> {
   const created = await open('created.txt');
   await append(created, 'first\n');
   assert.equal(await created.save(), true);
-  await delay();
+  await settle();
   assert.equal(revisionCount(), 3, 'pre-create event preserves empty first-save preimage');
 
   const secondUri = vscode.Uri.file(join(workspace, 'second.txt'));
@@ -56,17 +133,63 @@ export async function run(): Promise<void> {
   const second = await open('second.txt');
   await append(created, 'all-one\n'); await append(second, 'all-two\n');
   await vscode.commands.executeCommand('workbench.action.files.saveAll');
-  await delay(300);
+  await settle();
   assert.equal(revisionCount(), 5, 'Save All creates independent revisions');
 
   const renamedUri = vscode.Uri.file(join(workspace, 'renamed.txt'));
   const rename = new vscode.WorkspaceEdit(); rename.renameFile(secondUri, renamedUri);
-  assert.equal(await vscode.workspace.applyEdit(rename), true); await delay();
+  assert.equal(await vscode.workspace.applyEdit(rename), true); await settle();
   assert.equal(revisionCount(), 5, 'content-neutral rename creates no revision');
   const remove = new vscode.WorkspaceEdit(); remove.deleteFile(renamedUri);
-  assert.equal(await vscode.workspace.applyEdit(remove), true); await delay();
+  assert.equal(await vscode.workspace.applyEdit(remove), true); await settle();
   assert.equal(revisionCount(), 5, 'delete creates no tombstone revision');
 
-  await vscode.commands.executeCommand('workbench.action.closeAllEditors'); await delay();
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors'); await settle();
   assert.equal(revisionCount(), 5, 'close creates no synthetic revision');
+
+  let untitledTarget: string;
+  const lifecycle: string[] = [];
+  let overwriteDestination = '';
+  let overwriteOpenBytes: string | undefined;
+  const events = [
+    vscode.workspace.onWillSaveTextDocument(event => lifecycle.push(`willSave:${event.document.uri.scheme}:${event.document.uri.fsPath}`)),
+    vscode.workspace.onDidSaveTextDocument(document => lifecycle.push(`didSave:${document.uri.scheme}:${document.uri.fsPath}`)),
+    vscode.workspace.onWillCreateFiles(event => lifecycle.push(`willCreate:${event.files.map(uri => uri.fsPath).join(',')}`)),
+    vscode.workspace.onDidCreateFiles(event => lifecycle.push(`didCreate:${event.files.map(uri => uri.fsPath).join(',')}`)),
+    vscode.workspace.onDidOpenTextDocument(document => {
+      lifecycle.push(`didOpen:${document.uri.scheme}:${document.uri.fsPath}`);
+      if (document.uri.fsPath === overwriteDestination) overwriteOpenBytes = readFileSync(overwriteDestination, 'utf8');
+    })
+  ];
+  const untitled = await vscode.workspace.openTextDocument({ content: 'untitled-save-as.txt\nuntitled bytes\n' });
+  await vscode.window.showTextDocument(untitled); untitledTarget = await saveAs();
+  assert.equal(revisionCount(), 6, 'untitled Save As to a new destination preserves an empty preimage');
+  assert.ok(lifecycle.some(event => event === `willCreate:${untitledTarget}`), `untitled lifecycle: ${lifecycle.join('|')}`);
+  assert.ok(lifecycle.some(event => event === `didSave:file:${untitledTarget}`), `untitled lifecycle: ${lifecycle.join('|')}`);
+
+  lifecycle.length = 0;
+  mkdirSync(join(workspace, 'save-as-new-destination'));
+  const newDestination = join(workspace, 'save-as-new-destination', 'existing-save-as-new.txt');
+  writeFileSync(join(workspace, 'existing-save-as-new.txt'), 'existing source\n');
+  const saveAsSource = await open('existing-save-as-new.txt'); await append(saveAsSource, 'save as new\n');
+  await saveAs(newDestination);
+  assert.equal(revisionCount(), 7, 'existing file Save As to a new destination preserves an empty preimage');
+  assert.ok(lifecycle.some(event => event === `willCreate:${newDestination}`), `new-destination lifecycle: ${lifecycle.join('|')}`);
+  assert.ok(lifecycle.some(event => event === `didSave:file:${newDestination}`), `new-destination lifecycle: ${lifecycle.join('|')}`);
+
+  lifecycle.length = 0;
+  mkdirSync(join(workspace, 'overwrite-destination'));
+  overwriteDestination = join(workspace, 'overwrite-destination', 'overwrite-target.txt');
+  writeFileSync(overwriteDestination, 'destination preimage\n');
+  writeFileSync(join(workspace, 'overwrite-target.txt'), 'overwrite source\n');
+  const overwriteSource = await open('overwrite-target.txt'); await append(overwriteSource, 'overwrite bytes\n');
+  const beforeOverwrite = revisionCount();
+  await saveAs(overwriteDestination, true);
+  assert.equal(readFileSync(overwriteDestination, 'utf8').includes('overwrite bytes'), true);
+  assert.equal(revisionCount(), beforeOverwrite + 1, 'overwrite Save As publishes one revision from the captured destination preimage');
+  assert.equal(overwriteOpenBytes, 'destination preimage\n', `overwrite lifecycle: ${lifecycle.join('|')}`);
+  assert.match(bedit.statusDetail(), /revision/);
+  assert.equal(lifecycle.some(event => event === `willCreate:${overwriteDestination}`), false, `overwrite lifecycle: ${lifecycle.join('|')}`);
+  for (const event of events) event.dispose();
+  cdp.dispose();
 }

@@ -13,12 +13,14 @@ async function main(): Promise<void> {
   writeFileSync(join(workspace, 'existing.txt'), 'before\n');
   process.env.BEDIT_EDH_ROOT = root;
   process.env.BEDIT_HOME = join(home, 'bedit');
+  const cdpPort = String(10000 + process.pid % 40000);
+  process.env.BEDIT_CDP_PORT = cdpPort;
   process.env.HOME = home;
   process.env.PATH = `${resolve(extensionDevelopmentPath, '../../target/debug')}:${process.env.PATH ?? ''}`;
   await runTests({
     extensionDevelopmentPath,
     extensionTestsPath,
-    launchArgs: [workspace, '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust']
+    launchArgs: [workspace, '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust', `--remote-debugging-port=${cdpPort}`]
   });
 }
 

@@ -40,6 +40,22 @@ function saved(document: vscode.TextDocument): void {
   }
 }
 
+function opened(document: vscode.TextDocument): void {
+  if (document.uri.scheme !== 'file') {
+    void controller?.opened(ref(document), new Uint8Array());
+    return;
+  }
+  try {
+    // Save As opens the proven destination URI before onWillSave. Capture the
+    // destination bytes here so the integration process never races a reread.
+    void controller?.opened(ref(document), readFileSync(document.uri.fsPath));
+  } catch (error) {
+    const message = `Bedit could not capture open baseline: ${error instanceof Error ? error.message : String(error)}`;
+    update('unavailable', message);
+    void vscode.window.showWarningMessage(message);
+  }
+}
+
 async function start(): Promise<void> {
   integration?.dispose();
   integration = undefined;
@@ -56,19 +72,19 @@ async function start(): Promise<void> {
     status: update,
     failure: message => { void vscode.window.showWarningMessage(message); }
   });
-  for (const document of vscode.workspace.textDocuments) await controller.opened(ref(document));
+  for (const document of vscode.workspace.textDocuments) opened(document);
+  await controller.whenIdle();
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+export async function activate(context: vscode.ExtensionContext): Promise<{ whenIdle(): Promise<void>; statusDetail(): string }> {
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
   status.command = 'bedit.showStatus';
   context.subscriptions.push(status);
   context.subscriptions.push(vscode.commands.registerCommand('bedit.showStatus', () => vscode.window.showInformationMessage(`Bedit: ${detail}`)));
   context.subscriptions.push(vscode.commands.registerCommand('bedit.restartIntegration', start));
   context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(start));
-  context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(document => controller?.opened(ref(document))));
+  context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(opened));
   context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => controller?.changed(ref(event.document))));
-  context.subscriptions.push(vscode.workspace.onWillSaveTextDocument(event => controller?.willSave(ref(event.document))));
   context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(saved));
   context.subscriptions.push(vscode.workspace.onWillCreateFiles(event => event.waitUntil(controller?.willCreate(event.files.filter(uri => uri.scheme === 'file').map(uri => uri.fsPath)) ?? Promise.resolve())));
   context.subscriptions.push(vscode.workspace.onDidCreateFiles(event => controller?.didCreate(event.files.map(uri => uri.fsPath))));
@@ -76,6 +92,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.workspace.onDidDeleteFiles(event => Promise.all(event.files.filter(uri => uri.scheme === 'file').map(uri => controller?.deleted(uri.fsPath)))));
   context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(document => controller?.closed(ref(document))));
   await start();
+  return {
+    whenIdle: () => controller?.whenIdle() ?? Promise.resolve(),
+    statusDetail: () => detail
+  };
 }
 
 export function deactivate(): void { integration?.dispose(); }
