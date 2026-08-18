@@ -325,6 +325,19 @@ impl DirectoryEventDiscovery {
         }
         Ok(coalesce_directory_events(result))
     }
+
+    fn knew(&self, target: &Path) -> bool {
+        let Some(parent) = target.parent() else {
+            return false;
+        };
+        let parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        let Some(name) = target.file_name() else {
+            return false;
+        };
+        self.watches
+            .get(&parent)
+            .is_some_and(|known| known.contains(Path::new(name)))
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -573,15 +586,28 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
         }
         if let (Some(profile), Some(discovery)) = (discovery_profile, discovery.as_deref()) {
             if discovery_interval.is_some_and(|value| last_discovery.elapsed() >= value) {
-                let _ = discover_tracks(
-                    &store,
-                    discovery,
-                    editor_pid,
-                    profile,
-                    &home,
-                    &discovery_roots,
-                    &mut tracks,
-                );
+                #[cfg(target_os = "macos")]
+                let created = |target: &Path| {
+                    event_discovery
+                        .as_ref()
+                        .is_some_and(|events| !events.knew(target))
+                };
+                #[cfg(not(target_os = "macos"))]
+                let created = |_target: &Path| false;
+                if let Ok(targets) = discovery.discover_open_files(editor_pid) {
+                    for target in targets {
+                        let is_created = created(&target);
+                        let _ = add_discovered_target(
+                            &store,
+                            profile,
+                            &home,
+                            &discovery_roots,
+                            &mut tracks,
+                            &target,
+                            is_created,
+                        );
+                    }
+                }
                 last_discovery = Instant::now();
             }
         }
@@ -878,21 +904,6 @@ fn excluded(store: &Store, path: &Path, leaf: &str) -> bool {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .any(|pattern| wildcard(pattern, &path.to_string_lossy()) || wildcard(pattern, leaf))
-}
-
-fn discover_tracks(
-    store: &Store,
-    discovery: &dyn OpenFileDiscovery,
-    editor_pid: u32,
-    profile: DiscoveryProfile,
-    home: &Path,
-    runtime_roots: &[PathBuf],
-    tracks: &mut Vec<Track>,
-) -> io::Result<()> {
-    for target in discovery.discover_open_files(editor_pid)? {
-        let _ = add_discovered_target(store, profile, home, runtime_roots, tracks, &target, false);
-    }
-    Ok(())
 }
 
 fn add_discovered_target(
@@ -1389,6 +1400,29 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].path, path);
         assert!(events[0].created);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn directory_snapshot_distinguishes_existing_and_new_discovery_targets() {
+        let base = env::temp_dir().join(format!("bedit-directory-snapshot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let existing = base.join("existing.txt");
+        let created = base.join("created.txt");
+        fs::write(&existing, b"before\n").unwrap();
+        let track = Track {
+            path: existing.clone(),
+            leaf: "existing.txt".into(),
+            baseline: b"before\n".to_vec(),
+            observed: Some(b"before\n".to_vec()),
+        };
+        let discovery = DirectoryEventDiscovery::new(&[track]).unwrap();
+        fs::write(&created, b"after\n").unwrap();
+
+        assert!(discovery.knew(&existing));
+        assert!(!discovery.knew(&created));
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
