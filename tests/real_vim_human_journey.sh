@@ -43,6 +43,10 @@ child.setwinsize(24, 100)
 pty_log = (base / 'pty.log').open('w')
 child.logfile_read = pty_log
 child.expect('a.txt')
+# The filename appears in Vim's status line before the initial screen redraw is
+# complete on Apple Vim.  Wait for Vim to make the cursor visible so commands
+# cannot be consumed while terminal initialization is still in progress.
+child.expect('\x1b\\[\\?25h')
 
 def command(text):
     child.sendcontrol('[')
