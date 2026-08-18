@@ -44,6 +44,7 @@ struct Track {
     leaf: String,
     baseline: Vec<u8>,
     observed: Option<Vec<u8>>,
+    published: bool,
 }
 
 #[derive(Default)]
@@ -733,6 +734,7 @@ fn collect_tracks(store: &Store, spec: &WrapperSpec, args: &[String]) -> io::Res
             leaf,
             observed: Some(baseline.clone()),
             baseline,
+            published: false,
         });
     }
     Ok(result)
@@ -779,7 +781,6 @@ fn poll_track_after_first_read(
         }
         second
     };
-    track.observed = Some(current.clone());
     if current != track.baseline {
         trace_session(track, "publish-start", &current);
         let diff = diff_tail(store, track, &current);
@@ -793,8 +794,12 @@ fn poll_track_after_first_read(
             created.mirror_warning,
         );
         track.baseline = current;
+        track.observed = Some(track.baseline.clone());
+        track.published = true;
         trace_session(track, "publish-complete", &track.baseline);
         mark_published(track, created.number);
+    } else {
+        track.observed = Some(current);
     }
     Ok(())
 }
@@ -912,11 +917,25 @@ fn add_discovered_target(
     target: &Path,
     created: bool,
 ) -> Option<PathBuf> {
+    let metadata = fs::metadata(target).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let canonical_target = fs::canonicalize(target).ok()?;
+    if let Some(track) = tracks
+        .iter_mut()
+        .find(|track| fs::canonicalize(&track.path).ok().as_ref() == Some(&canonical_target))
+    {
+        if created && !track.published {
+            track.baseline.clear();
+            track.observed = None;
+        }
+        return None;
+    }
     let tracked: Vec<_> = tracks
         .iter()
         .filter_map(|track| fs::canonicalize(&track.path).ok())
         .collect();
-    let metadata = fs::metadata(target).ok()?;
     let path = profiled_discovery_candidate(
         store,
         profile,
@@ -935,6 +954,7 @@ fn add_discovered_target(
         leaf,
         observed: Some(baseline.clone()),
         baseline,
+        published: false,
     });
     mark_discovered(&path);
     Some(path)
@@ -1413,6 +1433,7 @@ mod tests {
             leaf: "existing.txt".into(),
             baseline: b"before\n".to_vec(),
             observed: Some(b"before\n".to_vec()),
+            published: false,
         };
         let discovery = DirectoryEventDiscovery::new(&[track]).unwrap();
         fs::write(&created, b"after\n").unwrap();
@@ -1860,6 +1881,7 @@ mod tests {
             leaf: "a.txt".to_owned(),
             observed: Some(b"before\n".to_vec()),
             baseline: b"before\n".to_vec(),
+            published: false,
         }];
         let mut discovery = DirectoryEventDiscovery::new(&tracks).unwrap();
         let initial_events = discovery.drain().unwrap();
@@ -1913,12 +1935,14 @@ mod tests {
             leaf: "a.txt".into(),
             baseline: b"one\n".to_vec(),
             observed: Some(b"one\n".to_vec()),
+            published: false,
         };
         let mut second_track = Track {
             path: second.clone(),
             leaf: "b.txt".into(),
             baseline: b"alpha\n".to_vec(),
             observed: Some(b"alpha\n".to_vec()),
+            published: false,
         };
         let mut results = SessionResults::default();
         fs::write(&first, "two\n").unwrap();
@@ -1992,6 +2016,7 @@ mod tests {
             leaf: "demo.txt".into(),
             baseline: b"original\n".to_vec(),
             observed: Some(b"original\n".to_vec()),
+            published: false,
         };
         let mut results = SessionResults::default();
 
@@ -2035,6 +2060,131 @@ mod tests {
     }
 
     #[test]
+    fn late_create_event_preserves_dynamic_first_save() {
+        let base = env::temp_dir().join(format!(
+            "bedit-late-create-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let base = fs::canonicalize(base).unwrap();
+        let path = base.join("work/b.txt");
+        fs::write(&path, "b saved\n").unwrap();
+        let store = discovery_store(&base);
+        let mut tracks = Vec::new();
+
+        // Process inspection can observe Vim's open file after the first write,
+        // before the directory watcher reports that the path was newly created.
+        assert!(add_discovered_target(
+            &store,
+            DiscoveryProfile::Vim,
+            &base,
+            &[],
+            &mut tracks,
+            &path,
+            false,
+        )
+        .is_some());
+        assert_eq!(tracks[0].baseline, b"b saved\n");
+
+        // The authoritative create event must promote the existing track rather
+        // than letting the completed first save remain its own baseline.
+        let _ = add_discovered_target(
+            &store,
+            DiscoveryProfile::Vim,
+            &base,
+            &[],
+            &mut tracks,
+            &path,
+            true,
+        );
+        let mut results = SessionResults::default();
+        poll_track(
+            &store,
+            &mut tracks[0],
+            "vim",
+            true,
+            Duration::ZERO,
+            &mut results,
+        )
+        .unwrap();
+
+        let revisions = store.revisions().unwrap();
+        assert_eq!(revisions.len(), 1);
+        assert_eq!(revisions[0].leaf, "b.txt");
+        assert_eq!(store.render(&revisions[0]).unwrap(), b"b saved\n");
+        assert!(store.backup(&revisions[0]).unwrap().is_empty());
+
+        // A wrapper exit flush after the publication remains idempotent.
+        poll_track(
+            &store,
+            &mut tracks[0],
+            "vim",
+            true,
+            Duration::ZERO,
+            &mut results,
+        )
+        .unwrap();
+        assert_eq!(store.revisions().unwrap().len(), 1);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn failed_publication_does_not_consume_completed_state() {
+        let base = env::temp_dir().join(format!(
+            "bedit-wrapper-publish-failure-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("work")).unwrap();
+        let base = fs::canonicalize(base).unwrap();
+        let path = base.join("work/demo.txt");
+        fs::write(&path, "before\n").unwrap();
+        let store = discovery_store(&base);
+        fs::write(&store.config().root, "not a directory").unwrap();
+        let mut track = Track {
+            path: path.clone(),
+            leaf: "demo.txt".into(),
+            baseline: b"before\n".to_vec(),
+            observed: Some(b"before\n".to_vec()),
+            published: false,
+        };
+        let mut results = SessionResults::default();
+        fs::write(&path, "after\n").unwrap();
+
+        assert!(poll_track(
+            &store,
+            &mut track,
+            "vim",
+            true,
+            Duration::ZERO,
+            &mut results,
+        )
+        .is_err());
+        assert_eq!(track.baseline, b"before\n");
+        assert_eq!(track.observed.as_deref(), Some(b"before\n".as_slice()));
+
+        fs::remove_file(&store.config().root).unwrap();
+        poll_track(
+            &store,
+            &mut track,
+            "vim",
+            true,
+            Duration::ZERO,
+            &mut results,
+        )
+        .unwrap();
+        assert_eq!(store.revisions().unwrap().len(), 1);
+        assert_eq!(
+            store.render(&store.revisions().unwrap()[0]).unwrap(),
+            b"after\n"
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn truncate_then_write_is_deferred_without_losing_completed_state() {
         let base = env::temp_dir().join(format!(
             "bedit-unstable-save-{}-{}",
@@ -2052,6 +2202,7 @@ mod tests {
             leaf: "demo.txt".into(),
             baseline: b"before\n".to_vec(),
             observed: Some(b"before\n".to_vec()),
+            published: false,
         };
         let mut results = SessionResults::default();
 
