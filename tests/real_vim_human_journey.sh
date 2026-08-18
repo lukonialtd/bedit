@@ -38,7 +38,9 @@ endfunction
 function! WaitForRevision(leaf, expected)
   let deadline = reltimefloat(reltime()) + 10.0
   while reltimefloat(reltime()) < deadline
-    let records = glob(g:store . '/access/*::_::' . a:leaf . '::_::*::_::a', 0, 1)
+    let records = isdirectory(g:store . '/access')
+          \ ? filter(readdir(g:store . '/access'), {_, name -> name =~# '::_::' . escape(a:leaf, '.') . '::_::[0-9]\+::_::a$'})
+          \ : []
     if len(records) == a:expected | return | endif
     if len(records) > a:expected | cquit 91 | endif
     sleep 10m
