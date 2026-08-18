@@ -6,7 +6,19 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static RENDER_NONCE: AtomicU64 = AtomicU64::new(0);
+
+fn render_nonce() -> String {
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = RENDER_NONCE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{epoch}-{sequence}", std::process::id())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessRecord {
@@ -447,11 +459,7 @@ pub(crate) fn parse_access_bytes(content: &[u8]) -> io::Result<AccessRecord> {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn render_with_patch(root: &Path, backup: &Path, diff: &Path) -> io::Result<Vec<u8>> {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temporary = root.join(format!(".rust-render-{}-{nonce}", std::process::id()));
+    let temporary = root.join(format!(".rust-render-{}", render_nonce()));
     fs::create_dir_all(&temporary)?;
     let output = temporary.join("out");
     let status = Command::new("patch")
@@ -473,14 +481,7 @@ fn render_with_patch(root: &Path, backup: &Path, diff: &Path) -> io::Result<Vec<
 fn render_bytes_with_patch(backup: &[u8], diff: &[u8]) -> io::Result<Vec<u8>> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
-    let temporary = std::env::temp_dir().join(format!(
-        ".bedit-render-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
+    let temporary = std::env::temp_dir().join(format!(".bedit-render-{}", render_nonce()));
     fs::create_dir(&temporary)?;
     let write = |name: &str, bytes: &[u8]| -> io::Result<PathBuf> {
         let path = temporary.join(name);
@@ -509,4 +510,27 @@ fn render_bytes_with_patch(backup: &[u8], diff: &[u8]) -> io::Result<Vec<u8>> {
     };
     let _ = fs::remove_dir_all(&temporary);
     rendered
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_render_scratch_names_do_not_collide() {
+        let workers: Vec<_> = (0..32)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    render_bytes_with_patch(
+                        b"before\n",
+                        b"--- before\n+++ after\n@@ -1 +1 @@\n-before\n+after\n",
+                    )
+                    .unwrap()
+                })
+            })
+            .collect();
+        for worker in workers {
+            assert_eq!(worker.join().unwrap(), b"after\n");
+        }
+    }
 }
