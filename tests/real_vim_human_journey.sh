@@ -39,11 +39,16 @@ endfunction
 function! WaitForPublication(expected)
   let deadline = reltimefloat(reltime()) + 10.0
   while reltimefloat(reltime()) < deadline
-    let records = filereadable(g:trace)
-          \ ? filter(readfile(g:trace), {_, line -> stridx(line, ' event=publish-complete ') >= 0})
-          \ : []
-    if len(records) == a:expected | return | endif
-    if len(records) > a:expected | cquit 91 | endif
+    let publications = 0
+    if filereadable(g:trace)
+      for line in readfile(g:trace)
+        if stridx(line, ' event=publish-complete ') >= 0
+          let publications += 1
+        endif
+      endfor
+    endif
+    if publications == a:expected | return | endif
+    if publications > a:expected | cquit 91 | endif
     sleep 10m
   endwhile
   call writefile([
