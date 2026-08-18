@@ -3,7 +3,8 @@ set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ "$(uname -s)" = Darwin ]; then
   "$ROOT/tests/stage8d_macos_discovery.sh"
-  echo '[real-editor-acceptance][PASS] native macOS Vim/Nano/Emacs boundary'
+  "$ROOT/tests/real_nvim_human_session.sh"
+  echo '[real-editor-acceptance][PASS] native macOS Vim/Neovim/Nano/Emacs mutation boundary'
   exit 0
 fi
 required=${BEDIT_REAL_EDITOR_REQUIRED:-vi,nvim,nano,emacs,ed,busybox}

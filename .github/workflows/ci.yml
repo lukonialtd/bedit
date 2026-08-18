@@ -111,11 +111,16 @@ jobs:
           cargo audit
 
   macos-runtime:
-    name: macOS ARM64 native metadata and mutation fail-closed
+    name: macOS ARM64 secure normal-user mutation
     runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Install real-editor acceptance dependencies
+        run: |
+          brew install coreutils emacs nano neovim
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          python3 -m pip install --user pexpect
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
@@ -124,7 +129,7 @@ jobs:
           cargo --version
       - run: cargo check --locked --all-targets
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - name: Supported native metadata and explicit fail-closed policy
+      - name: Trusted mutation, adversarial, concurrency, and real editors
         run: tests/macos_platform_policy.sh
       - name: Native package and truthful archive validation
         run: |

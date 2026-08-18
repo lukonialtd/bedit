@@ -544,6 +544,22 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
 
     CHILD_PID.store(0, Ordering::SeqCst);
     terminal.restore();
+    #[cfg(target_os = "linux")]
+    if let (Some(profile), Some(events)) = (discovery_profile, event_discovery.as_mut()) {
+        if let Ok(found) = events.drain() {
+            for event in found {
+                let _ = add_discovered_target(
+                    &store,
+                    profile,
+                    &home,
+                    &discovery_roots,
+                    &mut tracks,
+                    &event.path,
+                    event.created,
+                );
+            }
+        }
+    }
     for track in &mut tracks {
         poll_track(&store, track, editor_identity, true, interval, &mut results)?;
     }

@@ -25,12 +25,16 @@ for name in bedit bed bvi bnvim bnano bpico bemacs; do
 done
 [ "$("$RELEASE/payload/bedit-rust" --version)" = 'bedit 0.1.0' ] || fail 'version mismatch'
 "$RELEASE/payload/bedit-rust" --editor-registry | grep -Fx 'vi bvi' >/dev/null || fail 'registry boundary'
-if HOME="$TMP/home" "$RELEASE/install_bedit.sh" --non-interactive --scope user \
-  --prefix "$TMP/prefix" >"$TMP/install.out" 2>"$TMP/install.err"; then
-  fail 'unsupported secure installation succeeded'
+HOME="$TMP/home" "$RELEASE/install_bedit.sh" --non-interactive --scope user \
+  --path-update no --prefix "$TMP/home/prefix" >"$TMP/install.out" 2>"$TMP/install.err" ||
+  fail 'normal-user installation failed'
+[ -x "$TMP/home/prefix/bin/bedit" ] || fail 'installed command missing'
+if HOME="$TMP/home" "$RELEASE/install_bedit.sh" --non-interactive --scope system \
+  --prefix "$TMP/system-prefix" >"$TMP/system.out" 2>"$TMP/system.err"; then
+  fail 'privileged installation unexpectedly succeeded'
 fi
-grep -F 'secure installation is supported only on Linux' "$TMP/install.err" >/dev/null ||
-  fail 'unsupported installation did not fail closed clearly'
-[ ! -e "$TMP/prefix" ] || fail 'failed installation left a prefix'
+grep -F 'privileged macOS installation is unsupported' "$TMP/system.err" >/dev/null ||
+  fail 'privileged installation did not fail closed clearly'
+[ ! -e "$TMP/system-prefix" ] || fail 'failed privileged installation left a prefix'
 
-echo "verified native metadata/fail-closed $(basename "$ARCHIVE")"
+echo "verified native normal-user install and privileged fail-closed $(basename "$ARCHIVE")"
