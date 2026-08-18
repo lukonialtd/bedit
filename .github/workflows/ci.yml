@@ -120,7 +120,9 @@ jobs:
         run: |
           brew install coreutils emacs nano neovim
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
-          python3 -m pip install --user pexpect
+          python3 -m venv "$RUNNER_TEMP/bedit-python"
+          "$RUNNER_TEMP/bedit-python/bin/python3" -m pip install pexpect
+          echo "$RUNNER_TEMP/bedit-python/bin" >> "$GITHUB_PATH"
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
