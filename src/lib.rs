@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod config;
 pub mod editor;
+pub mod ide;
 pub mod identity;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod installer;

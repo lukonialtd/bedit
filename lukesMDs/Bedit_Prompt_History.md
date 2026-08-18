@@ -452,3 +452,13 @@ migration. It is intentionally not a verbatim conversation transcript.
     real Vim/Neovim/Nano/Emacs acceptance, cross-platform format compatibility,
     safe user-prefix installation, truthful documentation, and retained
     fail-closed privileged macOS boundaries; do not weaken Linux or start IDEs.
+
+68. From baseline `5a27fe7` on the dedicated IDE branch/worktree, implement
+    IDE-0 and a VS Code IDE-1 MVP for local normal-user macOS/Linux using a
+    small versioned local integration boundary that delegates all history,
+    mutation, restore, locking, identity, and security behavior to Bedit.
+    Freeze the specified save semantics, treat new-file/Save As correctness as
+    a gate, fail closed for unsupported remote/virtual/privileged cases, test
+    with a real Extension Development Host before making lifecycle claims,
+    use small TDD commits, do not touch `/opt/bedit`, do not push, stop at the
+    VS Code review point, and do not begin JetBrains or Xcode work.
