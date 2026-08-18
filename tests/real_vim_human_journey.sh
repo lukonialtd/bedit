@@ -8,6 +8,7 @@ case $REPEATS in *[!0-9]*|'') echo '[real-vim-human][FAIL] invalid repeat count'
 [ "$REPEATS" -gt 0 ] || { echo '[real-vim-human][FAIL] repeat count must be positive' >&2; exit 2; }
 [ -x "$VIM" ] || { echo '[real-vim-human][FAIL] Vim is unavailable' >&2; exit 77; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bedit-real-vim-human.XXXXXX")
+TMP=$(CDPATH= cd -- "$TMP" && pwd -P)
 trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT HUP INT TERM
 fail() { echo "[real-vim-human][FAIL] run $run: $*" >&2; exit 1; }
 count() { find "$1/access" -type f -name "*::_::$2::_::*::_::a" | wc -l | tr -d ' '; }
