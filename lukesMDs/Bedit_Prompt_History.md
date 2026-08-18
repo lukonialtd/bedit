@@ -441,3 +441,14 @@ migration. It is intentionally not a verbatim conversation transcript.
     official GPLv3 text; update project manifests and documentation without
     changing third-party notices, run Rust formatting/tests/Clippy and metadata
     verification, then commit the complete project update and push `main`.
+
+66. Build the current Bedit tree in release mode, then install that release
+    system-wide under `/usr/local` in transparent mode with sudo history set to
+    `root_and_user`.
+
+67. Prioritize secure macOS normal-user mutation before all IDE work. Add a
+    shared descriptor-relative trusted repository backend with atomic
+    no-replace publication, locking, staging, adversarial and concurrency tests,
+    real Vim/Neovim/Nano/Emacs acceptance, cross-platform format compatibility,
+    safe user-prefix installation, truthful documentation, and retained
+    fail-closed privileged macOS boundaries; do not weaken Linux or start IDEs.

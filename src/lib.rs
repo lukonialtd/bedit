@@ -2,14 +2,14 @@ pub mod cli;
 pub mod config;
 pub mod editor;
 pub mod identity;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod installer;
 pub mod mutation;
 pub mod paths;
 pub mod store;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod trusted_fs;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[path = "trusted_fs_unsupported.rs"]
 pub mod trusted_fs;
 pub mod tui;

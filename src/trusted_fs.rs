@@ -1,7 +1,13 @@
 use rustix::fd::OwnedFd;
-use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, ResolveFlags};
+use rustix::fs::{self, AtFlags, Mode, OFlags};
+#[cfg(target_os = "linux")]
+use rustix::fs::{RenameFlags, ResolveFlags};
+#[cfg(target_os = "macos")]
+use std::ffi::CString;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
 use std::os::fd::{AsFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path};
@@ -21,6 +27,71 @@ fn component(name: &str) -> io::Result<&str> {
     }
 }
 
+fn open_component<Fd: AsFd>(
+    dir: &Fd,
+    name: &str,
+    flags: OFlags,
+    mode: Mode,
+) -> io::Result<OwnedFd> {
+    let name = component(name)?;
+    #[cfg(target_os = "linux")]
+    {
+        fs::openat2(
+            dir,
+            name,
+            flags,
+            mode,
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+        )
+        .map_err(Into::into)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // `name` is exactly one component and `dir` is already trusted. O_NOFOLLOW
+        // rejects a symlink in that only unresolved component.
+        fs::openat(dir, name, flags, mode).map_err(Into::into)
+    }
+}
+
+fn rename_noreplace_at(
+    old_dir: &OwnedFd,
+    old_name: &str,
+    new_dir: &OwnedFd,
+    new_name: &str,
+) -> io::Result<()> {
+    let old_name = component(old_name)?;
+    let new_name = component(new_name)?;
+    #[cfg(target_os = "linux")]
+    {
+        fs::renameat_with(old_dir, old_name, new_dir, new_name, RenameFlags::NOREPLACE)
+            .map_err(Into::into)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let old_name = CString::new(old_name.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid source name"))?;
+        let new_name = CString::new(new_name.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid destination name"))?;
+        // SAFETY: both C strings are NUL-terminated and live for the call; both
+        // raw descriptors are borrowed and valid. RENAME_EXCL makes publication
+        // atomically fail when the destination exists.
+        let result = unsafe {
+            libc::renameatx_np(
+                old_dir.as_raw_fd(),
+                old_name.as_ptr(),
+                new_dir.as_raw_fd(),
+                new_name.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
 impl TrustedDir {
     pub fn open_absolute(path: &std::path::Path) -> io::Result<Self> {
         let relative = path.strip_prefix("/").map_err(|_| {
@@ -31,14 +102,20 @@ impl TrustedDir {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
         )?;
-        let fd = fs::openat2(
-            &root,
-            relative,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-        )?;
-        Ok(Self { fd })
+        let mut current = Self { fd: root };
+        for item in relative.components() {
+            let Component::Normal(item) = item else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid absolute directory path",
+                ));
+            };
+            let name = item.to_str().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 directory component")
+            })?;
+            current = current.child_dir(name)?;
+        }
+        Ok(current)
     }
 
     pub fn open_or_create_absolute(path: &Path, mode: u32) -> io::Result<Self> {
@@ -68,19 +145,18 @@ impl TrustedDir {
 
     pub fn child_dir(&self, name: &str) -> io::Result<Self> {
         let name = component(name)?;
-        let fd = fs::openat2(
+        let fd = open_component(
             &self.fd,
             name,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
         )?;
         Ok(Self { fd })
     }
 
     pub fn child_dir_create(&self, name: &str, mode: u32) -> io::Result<Self> {
         let name = component(name)?;
-        match fs::mkdirat(&self.fd, name, Mode::from_raw_mode(mode)) {
+        match fs::mkdirat(&self.fd, name, Mode::from_raw_mode(mode as _)) {
             Ok(()) => {}
             Err(rustix::io::Errno::EXIST) => {}
             Err(error) => return Err(error.into()),
@@ -113,12 +189,11 @@ impl TrustedDir {
     }
 
     pub fn create_file(&self, name: &str, mode: u32) -> io::Result<std::fs::File> {
-        let fd = fs::openat2(
+        let fd = open_component(
             &self.fd,
             component(name)?,
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(mode),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+            Mode::from_raw_mode(mode as _),
         )?;
         let stat = fs::fstat(&fd)?;
         if fs::FileType::from_raw_mode(stat.st_mode) != fs::FileType::RegularFile
@@ -152,12 +227,11 @@ impl TrustedDir {
         } else {
             OFlags::RDONLY
         };
-        let fd = fs::openat2(
+        let fd = open_component(
             &self.fd,
             component(name)?,
             access | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
         )?;
         let stat = fs::fstat(&fd)?;
         if fs::FileType::from_raw_mode(stat.st_mode) != fs::FileType::RegularFile
@@ -213,13 +287,7 @@ impl TrustedDir {
         let result = (|| {
             file.write_all(bytes)?;
             file.sync_all()?;
-            fs::renameat_with(
-                &self.fd,
-                staging_name,
-                &self.fd,
-                final_name,
-                RenameFlags::NOREPLACE,
-            )?;
+            rename_noreplace_at(&self.fd, staging_name, &self.fd, final_name)?;
             fs::fsync(&self.fd)?;
             Ok(())
         })();
@@ -283,13 +351,7 @@ impl TrustedDir {
     }
 
     pub fn rename_noreplace(&self, source: &str, destination: &str) -> io::Result<()> {
-        fs::renameat_with(
-            &self.fd,
-            component(source)?,
-            &self.fd,
-            component(destination)?,
-            RenameFlags::NOREPLACE,
-        )?;
+        rename_noreplace_at(&self.fd, source, &self.fd, destination)?;
         self.sync()
     }
 
@@ -339,6 +401,7 @@ impl TrustedDir {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
 
     fn base(name: &str) -> std::path::PathBuf {
@@ -444,6 +507,29 @@ mod tests {
         assert_eq!(fs::read(base.join("victim")).unwrap(), b"unchanged");
         assert_eq!(fs::read(base.join("repo/record")).unwrap(), b"safe");
         fs::remove_file(base.join("repo/.bedit-publication.lock")).unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn rejects_symlinked_root_special_files_and_existing_finals() {
+        let base = base("root-special-existing");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("repo")).unwrap();
+        symlink(base.join("repo"), base.join("linked-repo")).unwrap();
+        assert!(TrustedDir::open_absolute(&base.join("linked-repo")).is_err());
+
+        let fifo = std::ffi::CString::new(base.join("repo/fifo").as_os_str().as_bytes()).unwrap();
+        // SAFETY: `fifo` is a valid, NUL-terminated pathname used only to make
+        // an adversarial fixture; no descriptor ownership is transferred.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let repo = TrustedDir::open_absolute(&base.join("repo")).unwrap();
+        assert!(repo.open_regular("fifo", false).is_err());
+
+        fs::write(base.join("repo/final"), b"attacker").unwrap();
+        assert!(repo
+            .write_noreplace("final", ".stage", b"replacement", 0o600)
+            .is_err());
+        assert_eq!(fs::read(base.join("repo/final")).unwrap(), b"attacker");
         fs::remove_dir_all(base).unwrap();
     }
 }

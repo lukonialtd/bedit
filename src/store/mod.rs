@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::paths::{parse_record_name, record_path};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::trusted_fs::TrustedDir;
 use std::fs;
 use std::io;
@@ -71,17 +71,17 @@ impl Store {
     }
 
     pub fn revisions(&self) -> io::Result<Vec<Revision>> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.trusted_revisions()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             self.path_revisions()
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn path_revisions(&self) -> io::Result<Vec<Revision>> {
         let mut revisions = Vec::new();
         if !self.config.access.is_dir() {
@@ -139,7 +139,7 @@ impl Store {
         Ok(revisions)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn trusted_revisions(&self) -> io::Result<Vec<Revision>> {
         let root = match TrustedDir::open_absolute(&self.config.root) {
             Ok(root) => root,
@@ -222,17 +222,17 @@ impl Store {
     }
 
     pub fn index_entries(&self) -> io::Result<Vec<IndexEntry>> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.trusted_index_entries()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             self.path_index_entries()
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn path_index_entries(&self) -> io::Result<Vec<IndexEntry>> {
         let mut result = Vec::new();
         if !self.config.dirs.is_dir() {
@@ -278,7 +278,7 @@ impl Store {
         Ok(result)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn trusted_index_entries(&self) -> io::Result<Vec<IndexEntry>> {
         let root = match TrustedDir::open_absolute(&self.config.root) {
             Ok(root) => root,
@@ -332,7 +332,7 @@ impl Store {
     }
 
     pub fn render(&self, revision: &Revision) -> io::Result<Vec<u8>> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let root = TrustedDir::open_absolute(&self.config.root)?;
             let backups = trusted_config_child(&root, &self.config.root, &self.config.backups)?;
@@ -354,7 +354,7 @@ impl Store {
             ))?;
             render_bytes_with_patch(&backup, &diff)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let Some(diff) = &revision.diff else {
                 return fs::read(&revision.backup);
@@ -364,7 +364,7 @@ impl Store {
     }
 
     pub fn backup(&self, revision: &Revision) -> io::Result<Vec<u8>> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let root = TrustedDir::open_absolute(&self.config.root)?;
             let backups = trusted_config_child(&root, &self.config.root, &self.config.backups)?;
@@ -375,7 +375,7 @@ impl Store {
                 'b',
             ))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             fs::read(&revision.backup)
         }
@@ -386,7 +386,7 @@ pub fn parse_access_record(path: &Path) -> io::Result<AccessRecord> {
     parse_access_bytes(&fs::read(path)?)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn trusted_config_child(
     root: &TrustedDir,
     root_path: &Path,
@@ -445,7 +445,7 @@ pub(crate) fn parse_access_bytes(content: &[u8]) -> io::Result<AccessRecord> {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn render_with_patch(root: &Path, backup: &Path, diff: &Path) -> io::Result<Vec<u8>> {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -469,7 +469,7 @@ fn render_with_patch(root: &Path, backup: &Path, diff: &Path) -> io::Result<Vec<
     rendered
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn render_bytes_with_patch(backup: &[u8], diff: &[u8]) -> io::Result<Vec<u8>> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;

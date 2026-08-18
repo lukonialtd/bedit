@@ -529,8 +529,14 @@ fn repository_open_checkpoint(_root: &Path) -> io::Result<()> {
 }
 
 fn timestamp(epoch: u64) -> String {
-    Command::new("date")
-        .args(["-u", "-d", &format!("@{epoch}"), "+%Y-%m-%d %H:%M:%S +0000"])
+    let mut command = Command::new("date");
+    command.arg("-u");
+    #[cfg(target_os = "linux")]
+    command.args(["-d", &format!("@{epoch}")]);
+    #[cfg(target_os = "macos")]
+    command.args(["-r", &epoch.to_string()]);
+    command
+        .arg("+%Y-%m-%d %H:%M:%S +0000")
         .output()
         .ok()
         .filter(|v| v.status.success())
