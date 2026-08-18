@@ -43,6 +43,7 @@ struct ProtocolError {
 struct Track {
     path: PathBuf,
     baseline: Vec<u8>,
+    prepared: Option<Vec<u8>>,
 }
 
 #[derive(Clone)]
@@ -190,7 +191,7 @@ impl Session {
             "capabilities" => success(
                 &request.id,
                 json!({
-                    "track_existing": true, "track_new": true, "save": true,
+                    "track_existing": true, "track_new": true, "prepare_save": true, "save": true,
                     "rename": true, "forget": true, "history": true,
                     "revision_read": true, "restore": true,
                     "save_as_overwrite": true, "remote_files": false,
@@ -203,6 +204,7 @@ impl Session {
             ),
             "track_existing" => self.track_existing(request),
             "track_new" => self.track_new(request),
+            "prepare_save" => self.prepare_save(request),
             "successful_save" => self.successful_save(request, fingerprint),
             "rename" => self.rename(request),
             "forget" => self.forget(request),
@@ -232,6 +234,7 @@ impl Session {
             Track {
                 path: path.clone(),
                 baseline,
+                prepared: None,
             },
         );
         success(&request.id, json!({"path": path, "state": "protected"}))
@@ -255,19 +258,41 @@ impl Session {
             Track {
                 path: path.clone(),
                 baseline: Vec::new(),
+                prepared: None,
             },
         );
         success(&request.id, json!({"path": path, "state": "pending"}))
     }
 
+    fn prepare_save(&mut self, request: &Request) -> Response {
+        let path = match path_param(&request.params, "path", true) {
+            Ok(path) => path,
+            Err(error) => return error.with_id(&request.id),
+        };
+        let preimage = match save_content(&request.params) {
+            Ok(bytes) => bytes,
+            Err(error) => return error.with_id(&request.id),
+        };
+        let Some(track) = self.tracks.get_mut(&path) else {
+            return failure(
+                &request.id,
+                "not_tracked",
+                "file is not tracked in this session",
+                false,
+            );
+        };
+        track.prepared = Some(preimage);
+        success(&request.id, json!({"path": path, "state": "prepared"}))
+    }
+
     fn successful_save(&mut self, request: &Request, _fingerprint: &str) -> Response {
         let save_id = match string_param(&request.params, "save_id") {
-            Ok(value) if !value.is_empty() => value,
+            Ok(value) if !value.is_empty() && value.len() <= 128 => value,
             _ => {
                 return failure(
                     &request.id,
                     "invalid_request",
-                    "save_id must not be empty",
+                    "save_id must contain 1 to 128 UTF-8 bytes",
                     false,
                 )
             }
@@ -307,13 +332,54 @@ impl Session {
             Ok(bytes) => bytes,
             Err(error) => return error.with_id(&request.id),
         };
+        let Some(prepared_baseline) = track.prepared.clone() else {
+            return failure(
+                &request.id,
+                "save_not_prepared",
+                "successful save has no proven immediate preimage",
+                false,
+            );
+        };
         let client = self.client.as_deref().expect("negotiated client");
-        let response = if current == track.baseline {
-            success(&request.id, json!({"path": path, "created": false}))
-        } else {
-            match mutation::create_revision(&self.store, &path, client, &track.baseline, &current) {
-                Ok(created) => {
+        let response = if current == prepared_baseline {
+            let durable_identity = format!("{client}\0{save_id}");
+            match mutation::record_ide_noop(
+                &self.store,
+                &path,
+                client,
+                &durable_identity,
+                &save_fingerprint,
+            ) {
+                Ok(mutation::IdeNoopResult::Recorded | mutation::IdeNoopResult::Replayed) => {
                     track.baseline = current;
+                    track.prepared = None;
+                    success(&request.id, json!({"path": path, "created": false}))
+                }
+                Ok(mutation::IdeNoopResult::Conflict) => failure(
+                    &request.id,
+                    "save_id_conflict",
+                    "save id was reused with different content",
+                    false,
+                ),
+                Err(error) => io_failure(&request.id, "publication_failed", error),
+            }
+        } else {
+            let durable_identity = format!("{client}\0{save_id}");
+            match mutation::create_ide_revision(
+                &self.store,
+                &path,
+                client,
+                &durable_identity,
+                &save_fingerprint,
+                &prepared_baseline,
+                &current,
+            ) {
+                Ok(
+                    mutation::IdeRevisionResult::Created(created)
+                    | mutation::IdeRevisionResult::Replayed(created),
+                ) => {
+                    track.baseline = current;
+                    track.prepared = None;
                     success(
                         &request.id,
                         json!({
@@ -323,6 +389,12 @@ impl Session {
                         }),
                     )
                 }
+                Ok(mutation::IdeRevisionResult::Conflict) => failure(
+                    &request.id,
+                    "save_id_conflict",
+                    "save id was reused with different content",
+                    false,
+                ),
                 Err(error) => io_failure(&request.id, "publication_failed", error),
             }
         };
@@ -435,6 +507,7 @@ impl Session {
                         Track {
                             path: revision.access.path.clone(),
                             baseline: bytes,
+                            prepared: None,
                         },
                     );
                 }
@@ -554,6 +627,7 @@ fn save_content(params: &Value) -> Result<Vec<u8>, ErrorTemplate> {
         .map_err(|_| ErrorTemplate::new("invalid_content", "content data is not valid base64"))
 }
 
+#[derive(Debug)]
 struct ErrorTemplate {
     code: String,
     message: String,
@@ -625,10 +699,32 @@ pub fn run_stdio<R: BufRead, W: Write>(
     session: &mut Session,
 ) -> io::Result<()> {
     for line in reader.lines() {
-        let response = session.handle_line(&line?);
+        let line = line?;
+        let successful_save = serde_json::from_str::<Request>(&line)
+            .is_ok_and(|request| request.method == "successful_save");
+        let response = session.handle_line(&line);
+        if successful_save && response.ok {
+            after_publication_before_ack_checkpoint()?;
+        }
         serde_json::to_writer(&mut writer, &response)?;
         writer.write_all(b"\n")?;
         writer.flush()?;
+    }
+    Ok(())
+}
+
+fn after_publication_before_ack_checkpoint() -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BEDIT_TESTING").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        if let (Some(marker), Some(release)) = (
+            std::env::var_os("BEDIT_TEST_IDE_AFTER_PUBLICATION_MARKER"),
+            std::env::var_os("BEDIT_TEST_IDE_AFTER_PUBLICATION_CONTINUE"),
+        ) {
+            fs::write(&marker, b"published\n")?;
+            while !Path::new(&release).exists() {
+                std::thread::yield_now();
+            }
+        }
     }
     Ok(())
 }
@@ -671,6 +767,20 @@ mod tests {
         (root, Session::new(Store::new(config)))
     }
     fn call(session: &mut Session, id: &str, method: &str, params: Value) -> Response {
+        if method == "successful_save" {
+            let path = path_param(&params, "path", true).unwrap();
+            let baseline = session.tracks.get(&path).unwrap().baseline.clone();
+            let preparation = json!({
+                "v":1,
+                "id":format!("prepare-{id}-{}", session.requests.len()),
+                "method":"prepare_save",
+                "params":{"path":path,"content":{
+                    "encoding":"base64",
+                    "data":base64::engine::general_purpose::STANDARD.encode(baseline)
+                }}
+            });
+            assert!(session.handle_line(&preparation.to_string()).ok);
+        }
         session.handle_line(&json!({"v":1,"id":id,"method":method,"params":params}).to_string())
     }
     fn hello(session: &mut Session) {
@@ -982,6 +1092,146 @@ mod tests {
         assert!(revisions
             .iter()
             .all(|revision| revision.access.editor == "vscode"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn durable_save_identity_survives_restart_eviction_and_cross_session_replay() {
+        let (root, mut first) = fixture();
+        let path = root.join("durable.txt");
+        fs::write(&path, b"one\n").unwrap();
+        hello(&mut first);
+        assert!(
+            call(
+                &mut first,
+                "open",
+                "track_existing",
+                tracked(&path, b"zero\n")
+            )
+            .ok
+        );
+        let published = call(
+            &mut first,
+            "publish",
+            "successful_save",
+            saved(&path, "durable-save", b"one\n"),
+        );
+        assert_eq!(published.result.as_ref().unwrap()["revision"], 1);
+
+        for index in 0..(MAX_IDEMPOTENCY_ENTRIES + 1) {
+            assert!(call(&mut first, &format!("health-{index}"), "health", json!({})).ok);
+        }
+
+        let mut restarted = Session::new(Store::new(first.store.config().clone()));
+        hello(&mut restarted);
+        assert!(
+            call(
+                &mut restarted,
+                "reopen",
+                "track_existing",
+                tracked(&path, b"zero\n")
+            )
+            .ok
+        );
+        let replay = call(
+            &mut restarted,
+            "retry",
+            "successful_save",
+            saved(&path, "durable-save", b"one\n"),
+        );
+        assert_eq!(replay.result.as_ref().unwrap()["revision"], 1);
+        assert_eq!(restarted.store.revisions().unwrap().len(), 1);
+
+        let mut concurrent = Session::new(Store::new(first.store.config().clone()));
+        hello(&mut concurrent);
+        assert!(
+            call(
+                &mut concurrent,
+                "open-2",
+                "track_existing",
+                tracked(&path, b"zero\n")
+            )
+            .ok
+        );
+        assert!(
+            call(
+                &mut concurrent,
+                "retry-2",
+                "successful_save",
+                saved(&path, "durable-save", b"one\n"),
+            )
+            .ok
+        );
+        assert_eq!(concurrent.store.revisions().unwrap().len(), 1);
+
+        let conflict = call(
+            &mut concurrent,
+            "conflict",
+            "successful_save",
+            saved(&path, "durable-save", b"different\n"),
+        );
+        assert_eq!(conflict.error.unwrap().code, "save_id_conflict");
+        assert_eq!(concurrent.store.revisions().unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn separate_save_id_is_not_conflated_by_identical_payload_bytes() {
+        let (root, mut session) = fixture();
+        let path = root.join("identical.txt");
+        fs::write(&path, b"same\n").unwrap();
+        hello(&mut session);
+        assert!(
+            call(
+                &mut session,
+                "open",
+                "track_existing",
+                tracked(&path, b"before\n")
+            )
+            .ok
+        );
+        assert_eq!(
+            call(
+                &mut session,
+                "first",
+                "successful_save",
+                saved(&path, "identity-one", b"same\n"),
+            )
+            .result
+            .unwrap()["created"],
+            true
+        );
+        assert_eq!(
+            call(
+                &mut session,
+                "second",
+                "successful_save",
+                saved(&path, "identity-two", b"same\n"),
+            )
+            .result
+            .unwrap()["created"],
+            false
+        );
+        assert_eq!(session.store.revisions().unwrap().len(), 1);
+        let mut restarted = Session::new(Store::new(session.store.config().clone()));
+        hello(&mut restarted);
+        assert!(
+            call(
+                &mut restarted,
+                "reopen",
+                "track_existing",
+                tracked(&path, b"same\n")
+            )
+            .ok
+        );
+        let conflict = call(
+            &mut restarted,
+            "reuse-noop",
+            "successful_save",
+            saved(&path, "identity-two", b"different\n"),
+        );
+        assert_eq!(conflict.error.unwrap().code, "save_id_conflict");
+        assert_eq!(restarted.store.revisions().unwrap().len(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 }

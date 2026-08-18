@@ -1,6 +1,8 @@
 use crate::paths::{directory_key, record_name};
 use crate::store::{Revision, Store};
 use crate::trusted_fs::TrustedDir;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -15,6 +17,31 @@ pub struct CreatedRevision {
     pub number: u64,
     pub backup_only_fallback: bool,
     pub mirror_warning: Option<String>,
+}
+
+pub enum IdeRevisionResult {
+    Created(CreatedRevision),
+    Replayed(CreatedRevision),
+    Conflict,
+}
+
+pub enum IdeNoopResult {
+    Recorded,
+    Replayed,
+    Conflict,
+}
+
+#[derive(Deserialize, Serialize)]
+struct IdePublication {
+    version: u8,
+    fingerprint: String,
+    key: String,
+    leaf: String,
+    number: u64,
+    created: bool,
+    path: PathBuf,
+    editor: String,
+    has_diff: bool,
 }
 
 struct RevisionPayload<'a> {
@@ -88,6 +115,181 @@ pub fn create_revision(
         backup_only_fallback: fallback,
         mirror_warning,
     })
+}
+
+pub fn create_ide_revision(
+    store: &Store,
+    path: &Path,
+    editor: &str,
+    save_identity: &str,
+    fingerprint: &str,
+    baseline: &[u8],
+    represented: &[u8],
+) -> io::Result<IdeRevisionResult> {
+    let directory = path.parent().unwrap_or(Path::new("/"));
+    let leaf = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid file name"))?;
+    let key = directory_key(directory);
+    let generated = generate_diff(path, baseline, represented);
+    let (backup, diff, fallback) = match generated {
+        Ok(diff) if !diff.is_empty() => (baseline, Some(diff), false),
+        Ok(_) => (represented, None, false),
+        Err(_) => (represented, None, true),
+    };
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let prepared = PreparedRevision {
+        full: path,
+        key: &key,
+        leaf,
+        editor,
+        epoch,
+        payload: RevisionPayload {
+            backup,
+            diff: diff.as_deref(),
+        },
+    };
+    let repository = Repository::open(store.config())?;
+    let _lock = repository.lock()?;
+    let identity_name = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(save_identity);
+    let existing = match repository.ide_publications.read_file(&identity_name) {
+        Ok(bytes) => Some(parse_ide_publication(&bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let (publication, replayed) = if let Some(publication) = existing {
+        if publication.fingerprint != fingerprint
+            || publication.key != key
+            || publication.leaf != leaf
+        {
+            return Ok(IdeRevisionResult::Conflict);
+        }
+        (publication, true)
+    } else {
+        let publication = IdePublication {
+            version: 1,
+            fingerprint: fingerprint.to_owned(),
+            key: key.clone(),
+            leaf: leaf.to_owned(),
+            number: repository.next_revision(&key, leaf)?,
+            created: true,
+            path: path.to_owned(),
+            editor: editor.to_owned(),
+            has_diff: prepared.payload.diff.is_some(),
+        };
+        repository.ide_publications.write_noreplace(
+            &identity_name,
+            &staging_name("ide-publication"),
+            &serde_json::to_vec(&publication).map_err(io::Error::other)?,
+            0o600,
+        )?;
+        (publication, false)
+    };
+    if !repository.revision_complete(&publication)? {
+        ide_before_publication_checkpoint()?;
+        repository.remove_partial_revision(&publication)?;
+        repository.publish(publication.number, &prepared)?;
+    }
+    let created = CreatedRevision {
+        number: publication.number,
+        backup_only_fallback: fallback,
+        mirror_warning: None,
+    };
+    Ok(if replayed {
+        IdeRevisionResult::Replayed(created)
+    } else {
+        IdeRevisionResult::Created(created)
+    })
+}
+
+fn ide_before_publication_checkpoint() -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BEDIT_TESTING").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        if let (Some(marker), Some(release)) = (
+            std::env::var_os("BEDIT_TEST_IDE_BEFORE_PUBLICATION_MARKER"),
+            std::env::var_os("BEDIT_TEST_IDE_BEFORE_PUBLICATION_CONTINUE"),
+        ) {
+            fs::write(&marker, b"reserved\n")?;
+            while !Path::new(&release).exists() {
+                std::thread::yield_now();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_ide_publication(bytes: &[u8]) -> io::Result<IdePublication> {
+    let publication: IdePublication = serde_json::from_slice(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if publication.version != 1
+        || publication.leaf.is_empty()
+        || (publication.created && publication.number == 0)
+        || !publication.path.is_absolute()
+        || publication.editor.is_empty()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid IDE publication identity record",
+        ));
+    }
+    Ok(publication)
+}
+
+pub fn record_ide_noop(
+    store: &Store,
+    path: &Path,
+    editor: &str,
+    save_identity: &str,
+    fingerprint: &str,
+) -> io::Result<IdeNoopResult> {
+    let directory = path.parent().unwrap_or(Path::new("/"));
+    let leaf = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid file name"))?;
+    let key = directory_key(directory);
+    let repository = Repository::open(store.config())?;
+    let _lock = repository.lock()?;
+    let identity_name = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(save_identity);
+    match repository.ide_publications.read_file(&identity_name) {
+        Ok(bytes) => {
+            let publication = parse_ide_publication(&bytes)?;
+            if publication.fingerprint == fingerprint
+                && publication.key == key
+                && publication.leaf == leaf
+                && !publication.created
+            {
+                Ok(IdeNoopResult::Replayed)
+            } else {
+                Ok(IdeNoopResult::Conflict)
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let publication = IdePublication {
+                version: 1,
+                fingerprint: fingerprint.to_owned(),
+                key,
+                leaf: leaf.to_owned(),
+                number: 0,
+                created: false,
+                path: path.to_owned(),
+                editor: editor.to_owned(),
+                has_diff: false,
+            };
+            repository.ide_publications.write_noreplace(
+                &identity_name,
+                &staging_name("ide-publication"),
+                &serde_json::to_vec(&publication).map_err(io::Error::other)?,
+                0o600,
+            )?;
+            Ok(IdeNoopResult::Recorded)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn allocate_and_publish(
@@ -251,6 +453,7 @@ struct Repository {
     dirs: TrustedDir,
     tags: TrustedDir,
     actors: TrustedDir,
+    ide_publications: TrustedDir,
     paths: RepositoryPaths,
     actor: String,
     history_owner: String,
@@ -271,6 +474,7 @@ impl Repository {
         let dirs = child_for_config(&root, &config.root, &config.dirs)?;
         let tags = child_for_config(&root, &config.root, &config.tags)?;
         let actors = child_for_config(&root, &config.root, &config.actors)?;
+        let ide_publications = root.child_dir_create("ide-publications", 0o700)?;
         let repository = Self {
             root,
             access,
@@ -279,6 +483,7 @@ impl Repository {
             dirs,
             tags,
             actors,
+            ide_publications,
             paths: RepositoryPaths {
                 access: config.access.clone(),
                 backups: config.backups.clone(),
@@ -312,9 +517,84 @@ impl Repository {
                 maximum = maximum.max(number);
             }
         }
+        for name in self.ide_publications.entries()? {
+            let Some(name) = name.to_str() else { continue };
+            let publication = parse_ide_publication(&self.ide_publications.read_file(name)?)?;
+            if publication.created && publication.key == key && publication.leaf == leaf {
+                maximum = maximum.max(publication.number);
+            }
+        }
         maximum
             .checked_add(1)
             .ok_or_else(|| io::Error::other("revision number overflow"))
+    }
+
+    fn revision_complete(&self, publication: &IdePublication) -> io::Result<bool> {
+        let access_name = record_name(&publication.key, &publication.leaf, publication.number, 'a');
+        match self.access.read_file(&access_name) {
+            Ok(bytes) => {
+                let access = crate::store::parse_access_bytes(&bytes)?;
+                if access.path != publication.path || access.editor != publication.editor {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "IDE publication access record does not match its reservation",
+                    ));
+                }
+                let backup_name =
+                    record_name(&publication.key, &publication.leaf, publication.number, 'b');
+                let _ = self.backups.read_file(&backup_name)?;
+                if publication.has_diff {
+                    let diff_name =
+                        record_name(&publication.key, &publication.leaf, publication.number, 'd');
+                    let _ = self.edits.read_file(&diff_name)?;
+                }
+                let branch = self.dirs.child_dir(&publication.key)?;
+                let kinds: &[char] = if publication.has_diff {
+                    &['a', 'b', 'd']
+                } else {
+                    &['a', 'b']
+                };
+                for kind in kinds {
+                    let link =
+                        format!("{}::_::{}::_::{kind}", publication.leaf, publication.number);
+                    let _ = branch.read_link(&link)?;
+                }
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn remove_partial_revision(&self, publication: &IdePublication) -> io::Result<()> {
+        let branch = self.dirs.child_dir_create(&publication.key, 0o700)?;
+        for (directory, kind) in [
+            (&self.access, 'a'),
+            (&self.backups, 'b'),
+            (&self.edits, 'd'),
+            (&self.actors, 'u'),
+        ] {
+            let name = record_name(
+                &publication.key,
+                &publication.leaf,
+                publication.number,
+                kind,
+            );
+            match directory.unlink_file(&name) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        for kind in ['a', 'b', 'd'] {
+            let name = format!("{}::_::{}::_::{kind}", publication.leaf, publication.number);
+            match branch.unlink_file(&name) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     fn publish(&self, number: u64, prepared: &PreparedRevision<'_>) -> io::Result<()> {
@@ -1055,6 +1335,39 @@ mod tests {
         )
         .unwrap();
         assert!(made.mirror_warning.is_some());
+        assert_eq!(
+            fs::read(base.join("victim/sentinel")).unwrap(),
+            b"unchanged\n"
+        );
+        assert_eq!(fs::read_dir(base.join("victim")).unwrap().count(), 1);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ide_publication_metadata_rejects_symlinked_directory_without_touching_victim() {
+        let base = std::env::temp_dir().join(format!(
+            "bedit-ide-metadata-link-{}-{}",
+            std::process::id(),
+            nonce()
+        ));
+        fs::create_dir_all(base.join("repo")).unwrap();
+        fs::create_dir_all(base.join("work")).unwrap();
+        fs::create_dir_all(base.join("victim")).unwrap();
+        fs::write(base.join("victim/sentinel"), b"unchanged\n").unwrap();
+        symlink(base.join("victim"), base.join("repo/ide-publications")).unwrap();
+        let path = base.join("work/file.txt");
+        fs::write(&path, b"after\n").unwrap();
+        let config = Config::load(base.join("repo"), &base.join("missing"), &base).unwrap();
+        assert!(create_ide_revision(
+            &Store::new(config),
+            &path,
+            "vscode",
+            "vscode\0opaque",
+            "fingerprint",
+            b"before\n",
+            b"after\n",
+        )
+        .is_err());
         assert_eq!(
             fs::read(base.join("victim/sentinel")).unwrap(),
             b"unchanged\n"
