@@ -6,6 +6,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 command -v lsof >/dev/null || { echo '[stage8d][FAIL] lsof is required' >&2; exit 1; }
 command -v python3 >/dev/null || { echo '[stage8d][FAIL] python3 is required' >&2; exit 1; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bedit-stage8d.XXXXXX")
+TMP=$(CDPATH= cd -- "$TMP" && pwd -P)
 trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT HUP INT TERM
 fail() { echo "[stage8d][FAIL] $1" >&2; exit 1; }
 count() { find "$1/access" -type f -name "*::_::$2::_::*::_::a" | wc -l | tr -d ' '; }

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-NVIM=${BEDIT_REAL_NVIM:-$(PATH=/usr/bin:/bin command -v nvim 2>/dev/null || true)}
+NVIM=${BEDIT_REAL_NVIM:-$(command -v nvim 2>/dev/null || true)}
 [ -x "$NVIM" ] || { echo '[real-editor:nvim][SKIP] nvim unavailable'; exit 77; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bedit-real-nvim.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM

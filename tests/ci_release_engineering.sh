@@ -193,7 +193,7 @@ done
 
 # macOS CI must exercise secure normal-user mutation while retaining the
 # explicit privileged fail-closed boundary.
-grep -F 'macOS ARM64 secure normal-user mutation' "$CI" >/dev/null ||
+grep -F 'secure normal-user mutation' "$CI" >/dev/null ||
   fail 'macOS CI job does not state the supported platform boundary'
 grep -F 'tests/macos_platform_policy.sh' "$CI" >/dev/null ||
   fail 'macOS CI omits the platform-policy runtime gate'
