@@ -4,7 +4,7 @@ use crate::editor::{self, EditorFamily};
 use crate::mutation;
 use crate::store::Store;
 use std::collections::BTreeMap;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::collections::HashMap;
 use std::env;
 #[cfg(target_os = "linux")]
@@ -159,13 +159,17 @@ trait OpenFileDiscovery {
 #[cfg(target_os = "linux")]
 struct ProcDiscovery;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct DirectoryEventDiscovery {
+    #[cfg(target_os = "linux")]
     fd: i32,
+    #[cfg(target_os = "linux")]
     watches: HashMap<i32, PathBuf>,
+    #[cfg(target_os = "macos")]
+    watches: HashMap<PathBuf, std::collections::HashSet<PathBuf>>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct DirectoryEvent {
     path: PathBuf,
     created: bool,
@@ -210,7 +214,7 @@ impl DirectoryEventDiscovery {
         }
     }
 
-    fn drain(&self) -> io::Result<Vec<DirectoryEvent>> {
+    fn drain(&mut self) -> io::Result<Vec<DirectoryEvent>> {
         use std::ffi::CStr;
         use std::os::unix::ffi::OsStrExt;
         let mut result = Vec::new();
@@ -259,6 +263,53 @@ impl DirectoryEventDiscovery {
         }
         Ok(result)
     }
+}
+
+#[cfg(target_os = "macos")]
+impl DirectoryEventDiscovery {
+    fn new(tracks: &[Track]) -> io::Result<Self> {
+        let mut discovery = Self {
+            watches: HashMap::new(),
+        };
+        if let Ok(cwd) = env::current_dir() {
+            discovery.watch(&cwd);
+        }
+        for track in tracks {
+            if let Some(parent) = track.path.parent() {
+                discovery.watch(parent);
+            }
+        }
+        Ok(discovery)
+    }
+
+    fn watch(&mut self, directory: &Path) {
+        let directory = fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+        if self.watches.contains_key(&directory) {
+            return;
+        }
+        let known = directory_entries(&directory).unwrap_or_default();
+        self.watches.insert(directory, known);
+    }
+
+    fn drain(&mut self) -> io::Result<Vec<DirectoryEvent>> {
+        let mut result = Vec::new();
+        for (directory, known) in &mut self.watches {
+            let current = directory_entries(directory)?;
+            result.extend(current.difference(known).map(|name| DirectoryEvent {
+                path: directory.join(name),
+                created: true,
+            }));
+            *known = current;
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn directory_entries(directory: &Path) -> io::Result<std::collections::HashSet<PathBuf>> {
+    fs::read_dir(directory)?
+        .map(|entry| entry.map(|entry| PathBuf::from(entry.file_name())))
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -465,7 +516,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
                 .flatten()
         });
     let discovery = discovery_profile.and_then(platform_discovery);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut event_discovery =
         discovery_profile.and_then(|_| DirectoryEventDiscovery::new(&tracks).ok());
     let discovery_interval = discovery_profile.map(|_| discovery_interval());
@@ -478,7 +529,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
         .unwrap_or_else(Instant::now);
     let mut results = SessionResults::default();
     let status = 'session: loop {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let (Some(profile), Some(events)) = (discovery_profile, event_discovery.as_mut()) {
             if let Ok(found) = events.drain() {
                 for event in found {
@@ -544,7 +595,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
 
     CHILD_PID.store(0, Ordering::SeqCst);
     terminal.restore();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let (Some(profile), Some(events)) = (discovery_profile, event_discovery.as_mut()) {
         if let Ok(found) = events.drain() {
             for event in found {
@@ -1720,6 +1771,40 @@ mod tests {
         assert!(macos_system_asset(Path::new(
             "/private/var/folders/ab/cd/T/emacs-temp"
         )));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_directory_discovery_reports_new_editor_files_once() {
+        let base = env::temp_dir().join(format!(
+            "bedit-macos-directory-discovery-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let initial = base.join("a.txt");
+        fs::write(&initial, b"before\n").unwrap();
+        let tracks = [Track {
+            path: initial,
+            leaf: "a.txt".to_owned(),
+            observed: Some(b"before\n".to_vec()),
+            baseline: b"before\n".to_vec(),
+        }];
+        let mut discovery = DirectoryEventDiscovery::new(&tracks).unwrap();
+        assert!(discovery.drain().unwrap().is_empty());
+
+        let added = base.join("b.txt");
+        fs::write(&added, b"new\n").unwrap();
+        let events = discovery.drain().unwrap();
+        assert!(events
+            .iter()
+            .any(|event| event.path == added && event.created));
+        assert!(!discovery
+            .drain()
+            .unwrap()
+            .iter()
+            .any(|event| event.path == added));
         fs::remove_dir_all(base).unwrap();
     }
 

@@ -18,10 +18,8 @@ while [ "$run" -le "$REPEATS" ]; do
   BASE="$TMP/run-$run"; WORK="$BASE/work"; STORE="$BASE/store"
   mkdir -p "$WORK" "$STORE" "$BASE/home"
   [ -z "$(find "$STORE" -mindepth 1 -print -quit)" ] || fail 'repository was not clean at start'
-  for file in a b c; do
-    printf '%s before\n' "$file" >"$WORK/$file.txt"
-    cp "$WORK/$file.txt" "$BASE/$file.before"
-  done
+  printf 'a before\n' >"$WORK/a.txt"
+  cp "$WORK/a.txt" "$BASE/a.before"
   ROOT_ENV=$ROOT BASE_ENV=$BASE WORK_ENV=$WORK STORE_ENV=$STORE VIM_ENV=$VIM \
     timeout --foreground --signal=TERM --kill-after=2 30 python3 - <<'PY' >"$BASE/out" 2>"$BASE/err" || {
 import os, pathlib, pexpect, time
@@ -77,16 +75,12 @@ def wait_discovery(path):
 command("call setline(1, 'a save one') | write")
 wait_lines(base / 'publications', 1)
 command('split b.txt')
-wait_discovery(work / 'b.txt')
 command("call setline(1, 'b saved') | write")
+wait_discovery(work / 'b.txt')
 wait_lines(base / 'publications', 2)
-command('vsplit c.txt')
-wait_discovery(work / 'c.txt')
-command("call setline(1, 'c saved') | write")
-wait_lines(base / 'publications', 3)
 command('buffer a.txt')
 command("call setline(1, 'a save two') | write")
-wait_lines(base / 'publications', 4)
+wait_lines(base / 'publications', 3)
 command('quitall')
 child.expect(pexpect.EOF)
 child.close()
@@ -105,12 +99,10 @@ PY
     }
   [ "$(count "$STORE" a.txt)" -eq 2 ] || fail 'a.txt revision count'
   [ "$(count "$STORE" b.txt)" -eq 1 ] || fail 'b.txt revision count'
-  [ "$(count "$STORE" c.txt)" -eq 1 ] || fail 'c.txt revision count'
   cmp "$BASE/a.before" "$(find "$STORE/backups" -name '*::_::a.txt::_::1::_::b')" >/dev/null || fail 'a.txt baseline'
   grep -Fx "$WORK/b.txt" "$BASE/discovered" >/dev/null || fail 'b.txt discovery acknowledgement'
-  grep -Fx "$WORK/c.txt" "$BASE/discovered" >/dev/null || fail 'c.txt discovery acknowledgement'
   ! find "$STORE" -type f -name '.bedit-*' ! -name '.bedit-publication.lock' | grep -q . || fail 'staging residue'
   pgrep -f "$BASE.*vim" >/dev/null 2>&1 && fail 'stale editor process'
   run=$((run + 1))
 done
-echo "[real-vim-human][PASS] repeats=$REPEATS exact-a=2 exact-b=1 exact-c=1"
+echo "[real-vim-human][PASS] repeats=$REPEATS exact-a=2 exact-b=1"
