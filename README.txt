@@ -142,12 +142,12 @@ combined with uninstall; history is still preserved.
 PLATFORM STATUS
 
 Linux editor boundaries cover Vim/vi, BusyBox vi, Neovim, Nano, Emacs, and ed or
-Pico where their same-session capabilities apply. The macOS discovery adapter
-and release targets build natively, but history-producing editor discovery is
-not claimed while trusted-FD mutation is unavailable. macOS CI validates
-library-level history presentation, native metadata commands, and explicit fail-closed
-installation/mutation errors. System installation and `root_and_user`
-mirroring remain unsupported; artifact creation does not expand that claim.
+Pico where their same-session capabilities apply. On macOS, normal-user editor
+saves use descriptor-relative repository mutation and the same repository
+format, including history, diffs, restore/get, and TUI presentation. Native CI
+exercises real Vim, Neovim, Nano, and Emacs sessions. Normal-user installation
+is supported only below the user's home directory. macOS system installation
+and `root_and_user` privileged mirroring remain unsupported and fail closed.
 
 LICENSE
 

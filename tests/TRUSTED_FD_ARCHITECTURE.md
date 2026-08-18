@@ -14,7 +14,7 @@ payload, manpage, machine-config, backup, upgrade, and uninstall mutations.
 
 ## TrustedDir API
 
-The Linux implementation exposes only an owned `TrustedDir` and narrow
+The shared Linux/macOS implementation exposes only an owned `TrustedDir` and narrow
 operations (the names below match the current Rust API):
 
 - `open_absolute(path)` and `open_or_create_absolute(path, mode)`
@@ -33,8 +33,17 @@ Every component is a single non-empty element other than `.` or `..`. Child
 opens use `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
 RESOLVE_NO_MAGICLINKS`, `O_CLOEXEC`, and expected type flags. Creation uses
 `mkdirat` or `O_CREAT | O_EXCL | O_NOFOLLOW`; final immutable publication uses
-`renameat2(RENAME_NOREPLACE)`. Inodes are checked through their opened fds. No
-unsafe pathname fallback is permitted if `openat2` is unavailable.
+`renameat2(RENAME_NOREPLACE)` on Linux. Inodes are checked through their opened
+fds. No unsafe pathname fallback is permitted if `openat2` is unavailable.
+
+On macOS, absolute roots and descendants are walked from an opened `/` one
+validated component at a time. Each `openat` uses `O_DIRECTORY` for directories,
+`O_NOFOLLOW` for the unresolved component, and `O_CLOEXEC`; opened objects are
+then checked with `fstat`. `mkdirat`, `fstatat(AT_SYMLINK_NOFOLLOW)`, `unlinkat`,
+`symlinkat`, and `renameat` remain relative to retained trusted directory fds.
+Immutable publication uses `renameatx_np(RENAME_EXCL)`, never an existence check
+followed by rename. Staging uses `O_CREAT | O_EXCL | O_NOFOLLOW`, regular-file
+and single-link validation, file sync, atomic publication, and directory sync.
 
 ## Publication transaction
 
@@ -73,10 +82,9 @@ with an independent victim sentinel asserted unchanged.
 Installer checkpoints are compiled only into Rust unit-test builds. The two
 sudo-matrix checkpoints are debug-only, require `BEDIT_TESTING=1`, and are
 verified absent from release binaries. Linux uses `openat2` resolution
-constraints and `renameat2(RENAME_NOREPLACE)`. Non-Linux builds use an explicit
-unsupported trusted-filesystem backend, so repository mutation and installation
-fail closed until an equivalent descriptor-confined implementation exists.
-macOS release validation therefore covers native build, library-level read-only
-presentation, metadata commands, and the explicit unsupported error. It does not run or
-claim editor-history publication, user/system installation, or privileged
-mirroring.
+constraints and `renameat2(RENAME_NOREPLACE)`. macOS uses the component walk and
+`renameatx_np(RENAME_EXCL)` described above. Native macOS release validation
+covers adversarial filesystem cases, concurrent publication, real editor
+history, presentation, and a user-prefix install. macOS privileged mirroring
+and system installation remain explicit unsupported boundaries. Other
+non-Linux Unix targets retain the unsupported trusted-filesystem backend.

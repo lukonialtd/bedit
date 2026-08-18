@@ -1,10 +1,11 @@
 # Building Bedit
 
 Bedit uses Rust 2021 and Cargo. CI pins Rust `1.88.0`; changes must remain green
-on that toolchain rather than relying on an older distro compiler. Linux is the
-primary verified platform. Building requires ordinary native compilation tools
-plus the external `diff` and `patch` utilities used by Bedit. macOS builds use
-the same Rust workflow and require `lsof` for dynamic discovery.
+on that toolchain rather than relying on an older distro compiler. Linux and
+normal-user macOS behavior are verified platforms. Building requires ordinary
+native compilation tools plus the external `diff` and `patch` utilities used by
+Bedit. macOS builds use the same workflow and require `lsof` for dynamic
+discovery.
 
 Build and verify a release candidate:
 

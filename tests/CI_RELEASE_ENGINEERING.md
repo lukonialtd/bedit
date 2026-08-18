@@ -13,7 +13,7 @@
   no-attestation path, with an Actions warning and release-note disclosure;
 - workflows reuse the repository packager and metadata validator;
 - Linux archives use install/edit/uninstall verification, while macOS archives
-  use native metadata and explicit installation-fail-closed verification.
+  verify native normal-user installation and privileged fail-closed behavior.
 
 The private-repository policy does not bypass artifact completeness or checksum
 verification, the reusable release gates, or native build verification. It does
@@ -23,7 +23,6 @@ Actions failure semantics prevent the later publication step from running.
 `SHA256SUMS` remains mandatory in both branches.
 
 GitHub-hosted execution remains environment-specific evidence. macOS CI proves
-native build, library-level history presentation, metadata commands, archive
-architecture, and the clear unsupported trusted-install error. It does not
-claim history-producing editor discovery, user/system installation, or
-privileged mirroring while trusted-FD mutation is Linux-only.
+native build, trusted mutation and adversarial behavior, concurrent publication,
+real editor history, presentation, archive architecture, and user-prefix
+installation. It does not claim system installation or privileged mirroring.
