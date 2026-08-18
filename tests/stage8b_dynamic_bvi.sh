@@ -5,7 +5,8 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 BVI="$ROOT/target/debug/bvi-rust"
 BED="$ROOT/target/debug/bed-rust"
 CLI="$ROOT/target/debug/bedit-rust"
-VIM=$(command -v vim) || { echo '[stage8b][FAIL] vim is required' >&2; exit 1; }
+VIM=${BEDIT_TEST_VIM:-/usr/bin/vim}
+[ -x "$VIM" ] || { echo '[stage8b][FAIL] real Vim is required' >&2; exit 1; }
 TMP=$(mktemp -d /tmp/bedit-stage8b.XXXXXX)
 trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT HUP INT TERM
 
@@ -21,7 +22,19 @@ cp "$WORK/b.txt" "$BASE/original-b.txt"
 cat > "$BASE/session.vim" <<'EOF'
 set nomore
 edit b.txt
-sleep 200m
+let deadline = reltimefloat(reltime()) + 10.0
+let expected = expand('%:p')
+while reltimefloat(reltime()) < deadline
+  if filereadable($BEDIT_DISCOVERY_MARKER)
+        \ && index(readfile($BEDIT_DISCOVERY_MARKER), expected) >= 0
+    break
+  endif
+  sleep 10m
+endwhile
+if !filereadable($BEDIT_DISCOVERY_MARKER)
+      \ || index(readfile($BEDIT_DISCOVERY_MARKER), expected) < 0
+  cquit 90
+endif
 silent %delete _
 call setline(1, ['dynamic vim save', 'rendered state'])
 write
@@ -31,11 +44,16 @@ EOF
 
 set +e
 (cd "$WORK" && HOME="$BASE/home" BEDIT_HOME="$STORE" BEDIT_EDITOR="$VIM" BEDIT_POLL_SECS=0.005 BEDIT_DISCOVERY_SECS=0.001 \
+  BEDIT_DISCOVERY_MARKER="$BASE/discovered" BEDIT_SESSION_TRACE="$BASE/trace" \
   "$BVI" -N -u NONE -i NONE -n -es a.txt -S "$BASE/session.vim") >"$BASE/vim.out" 2>"$BASE/vim.err"
 vim_rc=$?
 set -e
 [ "$vim_rc" -eq 0 ] || fail "real Vim wrapper exited $vim_rc"
-[ "$(revision_count "$STORE" b.txt)" -eq 1 ] || fail 'b.txt did not produce exactly one revision'
+if [ "$(revision_count "$STORE" b.txt)" -ne 1 ]; then
+  find "$STORE" -type f -print >&2 || true
+  [ ! -f "$BASE/trace" ] || sed -n '1,80p' "$BASE/trace" >&2
+  fail 'b.txt did not produce exactly one revision'
+fi
 [ "$(revision_count "$STORE" a.txt)" -eq 0 ] || fail 'explicit unchanged a.txt created a bogus revision'
 if [ "$(find "$STORE/access" -type f | wc -l)" -ne 1 ]; then
   find "$STORE/access" -type f >&2

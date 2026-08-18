@@ -36,8 +36,13 @@ function! WaitForDiscovery(path)
   cquit 90
 endfunction
 function! IsRevisionRecord(name, leaf)
-  let parts = split(a:name, '::_::', 1)
-  return len(parts) == 4 && parts[1] ==# a:leaf && parts[3] ==# 'a'
+  let marker = '::_::' . a:leaf . '::_::'
+  let marker_at = stridx(a:name, marker)
+  if marker_at < 0 | return 0 | endif
+  let tail = strpart(a:name, marker_at + strlen(marker))
+  let parts = split(tail, '::_::', 1)
+  return len(parts) == 2 && parts[0] !=# ''
+        \ && string(str2nr(parts[0])) ==# parts[0] && parts[1] ==# 'a'
 endfunction
 function! WaitForRevision(leaf, expected)
   let deadline = reltimefloat(reltime()) + 10.0

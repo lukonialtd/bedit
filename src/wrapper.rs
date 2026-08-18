@@ -650,9 +650,22 @@ fn poll_track(
     interval: Duration,
     results: &mut SessionResults,
 ) -> io::Result<()> {
+    poll_track_after_first_read(store, track, editor, final_flush, interval, results, || {})
+}
+
+fn poll_track_after_first_read(
+    store: &Store,
+    track: &mut Track,
+    editor: &str,
+    final_flush: bool,
+    interval: Duration,
+    results: &mut SessionResults,
+    after_first_read: impl FnOnce(),
+) -> io::Result<()> {
     let Ok(first) = fs::read(&track.path) else {
         return Ok(());
     };
+    after_first_read();
     if !final_flush && track.observed.as_ref() == Some(&first) {
         return Ok(());
     }
@@ -1865,17 +1878,22 @@ mod tests {
 
         fs::write(&path, b"").unwrap();
         let writer_path = path.clone();
+        let first_read = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let writer_first_read = first_read.clone();
         let writer = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(10));
+            writer_first_read.wait();
             fs::write(writer_path, "after\n").unwrap();
         });
-        poll_track(
+        poll_track_after_first_read(
             &store,
             &mut track,
             "vim",
             false,
             Duration::from_millis(50),
             &mut results,
+            || {
+                first_read.wait();
+            },
         )
         .unwrap();
         writer.join().unwrap();
