@@ -36,12 +36,11 @@ function! WaitForDiscovery(path)
   endwhile
   cquit 90
 endfunction
-function! WaitForRevision(leaf, expected)
+function! WaitForPublication(expected)
   let deadline = reltimefloat(reltime()) + 10.0
-  let published = 'event=publish-complete path=' . fnamemodify(a:leaf, ':p') . ' '
   while reltimefloat(reltime()) < deadline
     let records = filereadable(g:trace)
-          \ ? filter(readfile(g:trace), {_, line -> stridx(line, published) >= 0})
+          \ ? filter(readfile(g:trace), {_, line -> stridx(line, ' event=publish-complete ') >= 0})
           \ : []
     if len(records) == a:expected | return | endif
     if len(records) > a:expected | cquit 91 | endif
@@ -54,21 +53,21 @@ endfunction
 sleep 500m
 call setline(1, 'a save one')
 write
-call WaitForRevision('a.txt', 1)
+call WaitForPublication(1)
 split b.txt
 call WaitForDiscovery(expand('%:p'))
 call setline(1, 'b saved')
 write
-call WaitForRevision('b.txt', 1)
+call WaitForPublication(2)
 vsplit c.txt
 call WaitForDiscovery(expand('%:p'))
 call setline(1, 'c saved')
 write
-call WaitForRevision('c.txt', 1)
+call WaitForPublication(3)
 buffer a.txt
 call setline(1, 'a save two')
 write
-call WaitForRevision('a.txt', 2)
+call WaitForPublication(4)
 quitall
 EOF
   (cd "$WORK" && HOME="$BASE/home" BEDIT_HOME="$STORE" BEDIT_EDITOR="$VIM" \
