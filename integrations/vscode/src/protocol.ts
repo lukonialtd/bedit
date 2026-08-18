@@ -41,7 +41,7 @@ export class StdioIntegration implements Integration {
     const integration = new StdioIntegration(command);
     await integration.request('hello', { versions: [1], client: 'vscode' });
     const capabilities = await integration.request('capabilities');
-    if (capabilities.remote_files !== false || capabilities.save_as_overwrite !== true) {
+    if (capabilities.remote_files !== false || capabilities.save_as_overwrite !== true || capabilities.prepare_save !== true) {
       integration.dispose();
       throw new Error('Bedit integration returned unsafe IDE-1 capabilities');
     }

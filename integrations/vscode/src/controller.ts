@@ -4,23 +4,28 @@ export type ProtectionState = 'protected' | 'pending' | 'unavailable' | 'unsuppo
 export interface FileRef { scheme: string; path: string; key: object }
 export interface HostState { trusted: boolean; remote: boolean; web: boolean }
 export interface NoticeSink { status(state: ProtectionState, detail: string): void; failure(message: string): void }
+interface PendingSave { saveId: string; content: Buffer; preimage: Buffer }
 
 export class ProtectionController {
   private tracked = new Set<string>();
   private pendingNew = new Set<string>();
+  private prepared = new Map<string, Buffer>();
+  private pendingSaves = new Map<string, PendingSave[]>();
   private saveSequence = 0;
   private generation = 0;
   private queues = new Map<string, Promise<void>>();
 
-  constructor(private integration: Integration | undefined, private readonly host: HostState, private readonly sink: NoticeSink) {
+  constructor(private integration: Integration | undefined, private host: HostState, private readonly sink: NoticeSink) {
     this.publishHostState();
   }
 
-  replaceIntegration(integration: Integration | undefined): void {
+  replaceIntegration(integration: Integration | undefined, host: HostState = this.host): void {
     this.generation += 1;
     this.integration = integration;
+    this.host = host;
     this.tracked.clear();
     this.pendingNew.clear();
+    this.prepared.clear();
     this.queues.clear();
     this.publishHostState();
   }
@@ -43,6 +48,7 @@ export class ProtectionController {
         this.tracked.add(file.path);
         this.sink.status('protected', file.path);
       });
+      if (this.tracked.has(file.path)) await this.replayPending(file.path, generation, integration);
     });
   }
 
@@ -65,6 +71,26 @@ export class ProtectionController {
     // establish an empty preimage. onWillCreateFiles owns that safety gate.
   }
 
+  async willSave(file: FileRef, persistedBytes: Uint8Array): Promise<void> {
+    if (!this.supports(file)) return;
+    const immutableBytes = Buffer.from(persistedBytes);
+    await this.enqueue(file.path, async (generation, integration) => {
+      if (!this.tracked.has(file.path)) {
+        this.sink.status('unsupported', 'Untracked save destination');
+        return;
+      }
+      await this.call(generation, integration, 'prepare_save', {
+        path: file.path,
+        content: { encoding: 'base64', data: immutableBytes.toString('base64') }
+      }, () => { this.prepared.set(file.path, immutableBytes); });
+    });
+  }
+
+  cancelPrepared(path: string): void {
+    this.prepared.delete(path);
+    this.sink.status('unsupported', 'Save destination changed after preimage capture');
+  }
+
   async saved(file: FileRef, persistedBytes: Uint8Array): Promise<void> {
     if (!this.supports(file)) return;
     const immutableBytes = Buffer.from(persistedBytes);
@@ -75,15 +101,48 @@ export class ProtectionController {
         this.sink.failure('Bedit did not publish history for an untracked save destination.');
         return;
       }
+      const preimage = this.prepared.get(file.path);
+      if (!preimage) {
+        this.sink.status('unsupported', 'Save preimage was not proven');
+        this.sink.failure('Bedit did not publish history because the immediate save preimage was unavailable.');
+        return;
+      }
+      const pending = this.pendingSaves.get(file.path) ?? [];
+      pending.push({ saveId, content: immutableBytes, preimage });
+      this.pendingSaves.set(file.path, pending);
       await this.call(generation, integration, 'successful_save', {
         path: file.path,
         save_id: saveId,
         content: { encoding: 'base64', data: immutableBytes.toString('base64') }
       }, result => {
+        this.prepared.delete(file.path);
+        this.removePending(file.path, saveId);
         this.pendingNew.delete(file.path);
         this.sink.status('protected', result.created ? `revision ${String(result.revision)}` : 'no changes');
       });
     });
+  }
+
+  private async replayPending(path: string, generation: number, integration: Integration): Promise<void> {
+    for (const pending of [...(this.pendingSaves.get(path) ?? [])]) {
+      await this.call(generation, integration, 'prepare_save', {
+        path,
+        content: { encoding: 'base64', data: pending.preimage.toString('base64') }
+      }, () => undefined);
+      await this.call(generation, integration, 'successful_save', {
+        path,
+        save_id: pending.saveId,
+        content: { encoding: 'base64', data: pending.content.toString('base64') }
+      }, result => {
+        this.removePending(path, pending.saveId);
+        this.sink.status('protected', result.created ? `revision ${String(result.revision)}` : 'no changes');
+      });
+    }
+  }
+
+  private removePending(path: string, saveId: string): void {
+    const remaining = (this.pendingSaves.get(path) ?? []).filter(save => save.saveId !== saveId);
+    if (remaining.length === 0) this.pendingSaves.delete(path); else this.pendingSaves.set(path, remaining);
   }
 
   async renamed(oldPath: string, newPath: string): Promise<void> {
@@ -93,6 +152,7 @@ export class ProtectionController {
       await this.call(generation, integration, 'rename', { old_path: oldPath, new_path: newPath }, () => {
         this.tracked.delete(oldPath);
         this.pendingNew.delete(oldPath);
+        this.prepared.delete(oldPath);
         this.tracked.add(newPath);
         this.sink.status('protected', newPath);
       });
@@ -109,6 +169,7 @@ export class ProtectionController {
       await this.call(generation, integration, 'forget', { path }, () => {
         this.tracked.delete(path);
         this.pendingNew.delete(path);
+        this.prepared.delete(path);
       });
     });
   }

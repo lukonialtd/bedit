@@ -39,6 +39,11 @@ following public API behavior:
 | Untitled -> new file | pre-create, destination open, will-save, did-save |
 | Existing -> new destination | pre-create, destination open, will-save, did-save |
 | Existing -> overwrite | no create event; destination opens with its preimage before will-save/did-save |
+| Already-open/stale overwrite | will-save captures the immediate destination bytes; exact backup asserted |
+| Repeated overwrite | each overwrite preserves its new immediate destination preimage |
+| Untitled -> existing overwrite | prepared immediate preimage and exactly one revision |
+| Cancelled Save As | no will-save/did-save and no publication |
+| Destination changed during preparation | VS Code rejects the write; Bedit publishes nothing |
 | Rename | `onDidRenameFiles`; bookkeeping only |
 | Delete | `onDidDeleteFiles`; forget only |
 | Close | `onDidCloseTextDocument`; forget only |
@@ -48,8 +53,10 @@ save absence, non-file URIs, untrusted/remote/web hosts, process failure,
 restart, multi-file behavior, deterministic lifecycle barriers, and the rule
 that production extension sources never write the Bedit repository. Actual
 timed autosave, macOS Extension Development Host execution, remote hosts, and
-process-kill recovery remain unverified at
-this review point and are not claimed.
+timed autosave, macOS Extension Development Host execution, and remote hosts
+remain unverified at this review point and are not claimed. Deterministic real
+process tests cover kills before publication and after publication before
+acknowledgement.
 
 Official API rationale follows the VS Code documentation for
 [workspace trust](https://code.visualstudio.com/api/extension-guides/workspace-trust),

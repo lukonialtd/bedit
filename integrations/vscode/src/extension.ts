@@ -40,6 +40,29 @@ function saved(document: vscode.TextDocument): void {
   }
 }
 
+function willSave(event: vscode.TextDocumentWillSaveEvent): void {
+  const document = event.document;
+  if (document.uri.scheme !== 'file') return;
+  try {
+    const preimage = readFileSync(document.uri.fsPath);
+    event.waitUntil((async () => {
+      await controller?.willSave(ref(document), preimage);
+      const confirmed = readFileSync(document.uri.fsPath);
+      if (!Buffer.from(confirmed).equals(Buffer.from(preimage))) {
+        controller?.cancelPrepared(document.uri.fsPath);
+        const message = 'Bedit Save As protection is unavailable because the destination changed after preimage capture.';
+        update('unsupported', message);
+        void vscode.window.showWarningMessage(message);
+      }
+      return [];
+    })());
+  } catch (error) {
+    const message = `Bedit could not capture the immediate save preimage: ${error instanceof Error ? error.message : String(error)}`;
+    update('unsupported', message);
+    void vscode.window.showWarningMessage(message);
+  }
+}
+
 function opened(document: vscode.TextDocument): void {
   if (document.uri.scheme !== 'file') {
     void controller?.opened(ref(document), new Uint8Array());
@@ -68,10 +91,11 @@ async function start(): Promise<void> {
       update('unavailable', error instanceof Error ? error.message : String(error));
     }
   }
-  controller = new ProtectionController(integration, host, {
-    status: update,
-    failure: message => { void vscode.window.showWarningMessage(message); }
-  });
+  if (controller) controller.replaceIntegration(integration, host);
+  else controller = new ProtectionController(integration, host, {
+      status: update,
+      failure: message => { void vscode.window.showWarningMessage(message); }
+    });
   for (const document of vscode.workspace.textDocuments) opened(document);
   await controller.whenIdle();
 }
@@ -85,6 +109,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ when
   context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(start));
   context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(opened));
   context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => controller?.changed(ref(event.document))));
+  context.subscriptions.push(vscode.workspace.onWillSaveTextDocument(willSave));
   context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(saved));
   context.subscriptions.push(vscode.workspace.onWillCreateFiles(event => event.waitUntil(controller?.willCreate(event.files.filter(uri => uri.scheme === 'file').map(uri => uri.fsPath)) ?? Promise.resolve())));
   context.subscriptions.push(vscode.workspace.onDidCreateFiles(event => controller?.didCreate(event.files.map(uri => uri.fsPath))));

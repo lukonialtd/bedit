@@ -49,6 +49,19 @@ publish does not. Per-path queues order open, save, rename, and close while
 unrelated files proceed independently. Autosave and Save All use the same event.
 Close/delete call `forget` and publish nothing.
 
+`onWillSaveTextDocument` synchronously captures the immediate filesystem
+preimage and sends `prepare_save`. The agent keeps it separate from the
+committed baseline until publication succeeds. This refreshes already-open or
+externally changed Save As destinations; missing preparation fails closed.
+Pending immutable preimages, saved bytes, and save IDs remain in extension
+memory across integration-process replacement and are retried after retracking.
+
+Changed saves reserve an opaque identity and revision number in the additive
+trusted `ide-publications` child while holding the existing publication lock.
+Restart recovery returns an already-complete revision or repairs the same
+reserved slot. Existing access, backup, diff, tag, actor, and directory records
+remain unchanged.
+
 New-file safety requires `onWillCreateFiles` to register `track_new` while the
 destination is absent. `onDidCreateFiles` is too late and is observational
 only. The Extension Development Host acceptance proves this path for a file
@@ -59,8 +72,9 @@ to a new destination emit `onWillCreateFiles` before creation, followed by a
 destination file open, will-save, and did-save. Overwrite Save As emits no
 create event, but opens the destination file URI while its pre-overwrite bytes
 are still readable, before will-save and did-save. The extension synchronously
-captures that open event's bytes and supplies them to `track_existing`; no
-`TextDocument` object-identity correlation is used.
+captures that open event's bytes and supplies them to `track_existing`; the
+will-save capture then proves the immediate preimage even when the destination
+was already open. No `TextDocument` object-identity correlation is used.
 
 ## Remote bridge status
 

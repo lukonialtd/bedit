@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { join } from 'node:path';
 import * as vscode from 'vscode';
 import WebSocket from 'ws';
 
@@ -9,6 +9,10 @@ const workspace = join(root, 'workspace');
 const access = join(process.env.BEDIT_HOME!, 'access');
 
 function revisionCount(): number { return existsSync(access) ? readdirSync(access).filter(name => name.endsWith('::_::a')).length : 0; }
+function backupContents(): string[] {
+  const backups = join(process.env.BEDIT_HOME!, 'backups');
+  return existsSync(backups) ? readdirSync(backups).map(name => readFileSync(join(backups, name), 'utf8')) : [];
+}
 interface BeditTestApi { whenIdle(): Promise<void>; statusDetail(): string }
 let bedit: BeditTestApi;
 let cdp: Cdp;
@@ -70,9 +74,7 @@ async function saveAs(target?: string, confirmOverwrite = false): Promise<string
   await cdp.waitFor(`!document.activeElement?.getAttribute('aria-label')?.startsWith('Folder path')`, 'previous Save As picker did not close');
   const operation = vscode.commands.executeCommand('workbench.action.files.saveAs');
   await cdp.waitFor(`document.activeElement?.getAttribute('aria-label')?.startsWith('Folder path')`, 'Save As folder picker did not receive focus');
-  if (target) {
-    await cdp.waitFor(`document.activeElement?.value?.endsWith(${JSON.stringify(`/${target.split(sep).at(-1)}`)})`, 'Save As picker did not finish initializing the source basename');
-  }
+  await cdp.waitFor(`typeof document.activeElement?.value === 'string' && document.activeElement.value.length > 0`, 'Save As picker did not finish initializing');
   const current = await cdp.evaluate(`document.activeElement.value`);
   if (typeof current !== 'string') throw new Error('Save As picker did not expose a destination path');
   const chosenTarget = target ?? current;
@@ -89,6 +91,15 @@ async function saveAs(target?: string, confirmOverwrite = false): Promise<string
   await cdp.waitFor(`!document.activeElement?.getAttribute('aria-label')?.startsWith('Folder path')`, 'Save As picker did not close');
   await settle();
   return vscode.window.activeTextEditor?.document.uri.fsPath ?? chosenTarget;
+}
+async function cancelSaveAs(): Promise<void> {
+  const operation = vscode.commands.executeCommand('workbench.action.files.saveAs');
+  await cdp.waitFor(`document.activeElement?.getAttribute('aria-label')?.startsWith('Folder path')`, 'Save As picker did not receive focus');
+  await cdp.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  await cdp.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+  await operation;
+  await cdp.waitFor(`!document.activeElement?.getAttribute('aria-label')?.startsWith('Folder path')`, 'cancelled Save As picker did not close');
+  await settle();
 }
 async function append(document: vscode.TextDocument, text: string): Promise<void> {
   const edit = new vscode.WorkspaceEdit();
@@ -181,15 +192,51 @@ export async function run(): Promise<void> {
   mkdirSync(join(workspace, 'overwrite-destination'));
   overwriteDestination = join(workspace, 'overwrite-destination', 'overwrite-target.txt');
   writeFileSync(overwriteDestination, 'destination preimage\n');
+  await open(join('overwrite-destination', 'overwrite-target.txt'));
+  writeFileSync(overwriteDestination, 'destination changed externally while open\n');
   writeFileSync(join(workspace, 'overwrite-target.txt'), 'overwrite source\n');
   const overwriteSource = await open('overwrite-target.txt'); await append(overwriteSource, 'overwrite bytes\n');
   const beforeOverwrite = revisionCount();
   await saveAs(overwriteDestination, true);
   assert.equal(readFileSync(overwriteDestination, 'utf8').includes('overwrite bytes'), true);
   assert.equal(revisionCount(), beforeOverwrite + 1, 'overwrite Save As publishes one revision from the captured destination preimage');
-  assert.equal(overwriteOpenBytes, 'destination preimage\n', `overwrite lifecycle: ${lifecycle.join('|')}`);
+  assert.ok(backupContents().includes('destination changed externally while open\n'), 'overwrite backup is not the immediate externally changed destination preimage');
   assert.match(bedit.statusDetail(), /revision/);
   assert.equal(lifecycle.some(event => event === `willCreate:${overwriteDestination}`), false, `overwrite lifecycle: ${lifecycle.join('|')}`);
+
+  writeFileSync(join(workspace, 'repeat-source.txt'), 'repeat source\n');
+  const repeatSource = await open('repeat-source.txt'); await append(repeatSource, 'repeat overwrite\n');
+  const repeatedPreimage = readFileSync(overwriteDestination, 'utf8');
+  const beforeRepeated = revisionCount();
+  await saveAs(overwriteDestination, true);
+  assert.equal(revisionCount(), beforeRepeated + 1, 'repeated overwrite Save As publishes exactly once');
+  assert.ok(backupContents().includes(repeatedPreimage), 'repeated overwrite did not preserve its immediate destination preimage');
+
+  const untitledOverwrite = await vscode.workspace.openTextDocument({ content: 'untitled existing-destination overwrite\n' });
+  await vscode.window.showTextDocument(untitledOverwrite);
+  const untitledExistingPreimage = readFileSync(overwriteDestination, 'utf8');
+  const beforeUntitledExisting = revisionCount();
+  await saveAs(overwriteDestination, true);
+  assert.equal(revisionCount(), beforeUntitledExisting + 1, 'untitled overwrite to an existing destination publishes exactly once');
+  assert.ok(backupContents().includes(untitledExistingPreimage), 'untitled overwrite did not preserve the immediate existing-destination preimage');
+
+  writeFileSync(join(workspace, 'cancel-source.txt'), 'cancel source\n');
+  const cancelSource = await open('cancel-source.txt'); await append(cancelSource, 'dirty\n');
+  const beforeCancel = revisionCount(); lifecycle.length = 0;
+  await cancelSaveAs();
+  assert.equal(revisionCount(), beforeCancel, 'cancelled Save As publishes nothing');
+  assert.equal(lifecycle.some(event => event.startsWith('willSave:')), false, `cancelled lifecycle: ${lifecycle.join('|')}`);
+
+  writeFileSync(join(workspace, 'raced-source.txt'), 'raced source\n');
+  const racedSource = await open('raced-source.txt'); await append(racedSource, 'raced overwrite\n');
+  const mutateDuringPreparation = vscode.workspace.onWillSaveTextDocument(event => {
+    if (event.document.uri.fsPath === overwriteDestination) writeFileSync(overwriteDestination, 'changed after preparation\n');
+  });
+  const beforeRaced = revisionCount();
+  await saveAs(overwriteDestination, true);
+  await settle(); mutateDuringPreparation.dispose();
+  assert.equal(revisionCount(), beforeRaced, 'destination mutation after preparation must fail closed');
+  assert.equal(readFileSync(overwriteDestination, 'utf8'), 'changed after preparation\n', 'VS Code must not overwrite a destination changed after preparation');
   for (const event of events) event.dispose();
   cdp.dispose();
 }

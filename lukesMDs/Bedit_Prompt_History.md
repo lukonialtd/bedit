@@ -477,3 +477,23 @@ migration. It is intentionally not a verbatim conversation transcript.
     all core mutation/security semantics, do not package or push, do not begin
     other IDEs, use small TDD commits, run the full specified verification, and
     stop for review.
+
+71. Fix the remaining IDE-1 review failures with TDD: make save idempotency
+    durable across process crashes and concurrent sessions, prove exact
+    overwrite Save As preimages or fail closed, add real CLI-plus-IDE
+    concurrency and deterministic crash barriers, and rerun the full security
+    and regression suite. Stop before implementation and report the required
+    architectural change if durable identity cannot be added without changing
+    the repository/core contract; do not package, push, or begin other IDEs.
+
+72. Reissue the IDE-1 correctness-fix request with the same durable
+    idempotency, Save As, crash-recovery, concurrency, security, verification,
+    and repository/core-change stop conditions, without yet approving the
+    additive durable repository metadata required by the architectural gate.
+
+73. Approve the minimum additive trusted durable IDE publication-identity
+    metadata contract under the existing repository lock, preserving legacy
+    Linux/macOS histories, trusted-FD, identity, sudo, and plugin boundaries;
+    proceed with exactly-once crash recovery, fail-closed Save As coverage,
+    real CLI/IDE concurrency, full verification, focused commits, and no
+    packaging, `/opt/bedit` changes, push, or work on other IDEs.
