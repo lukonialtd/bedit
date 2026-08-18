@@ -40,10 +40,15 @@ child = pexpect.spawn(str(pathlib.Path(os.environ['ROOT_ENV']) / 'target/debug/b
                      ['-N', '-u', 'NONE', '-i', 'NONE', '-n', 'a.txt'],
                      cwd=str(work), env=env, encoding='utf-8', timeout=15)
 child.setwinsize(24, 100)
+pty_log = (base / 'pty.log').open('w')
+child.logfile_read = pty_log
 child.expect('a.txt')
 
 def command(text):
-    child.send('\x1b:' + text + '\r')
+    child.sendcontrol('[')
+    child.send(':')
+    child.send(text)
+    child.sendcontrol('m')
 
 def wait_lines(path, expected):
     deadline = time.time() + 10
@@ -81,6 +86,7 @@ wait_lines(base / 'publications', 4)
 command('quitall')
 child.expect(pexpect.EOF)
 child.close()
+pty_log.close()
 if child.exitstatus != 0:
     raise RuntimeError(f'Vim exited {child.exitstatus}')
 PY
@@ -90,6 +96,7 @@ PY
       find "$STORE/access" -type f -print 2>/dev/null >&2 || true
       find "$BASE" -maxdepth 4 -type f -print >&2 || true
       [ ! -f "$BASE/trace" ] || { echo 'session trace:' >&2; sed -n '1,80p' "$BASE/trace" >&2; }
+      [ ! -f "$BASE/pty.log" ] || { echo 'PTY output:' >&2; sed -n '1,120p' "$BASE/pty.log" >&2; }
       fail 'bounded editor journey failed'
     }
   [ "$(count "$STORE" a.txt)" -eq 2 ] || fail 'a.txt revision count'
