@@ -18,6 +18,11 @@ grep -aF BEDIT_DISCOVERY_MARKER target/debug/bvi-rust >/dev/null ||
 if grep -aF BEDIT_DISCOVERY_MARKER target/release/bvi-rust >/dev/null; then
   fail 'release build contains the discovery marker hook'
 fi
+grep -aF BEDIT_PUBLICATION_MARKER target/debug/bvi-rust >/dev/null ||
+  fail 'debug build omitted the explicit publication test hook'
+if grep -aF BEDIT_PUBLICATION_MARKER target/release/bvi-rust >/dev/null; then
+  fail 'release build contains the publication marker hook'
+fi
 
 mkdir -p "$TMP/victim" "$TMP/root"
 printf 'sentinel\n' >"$TMP/victim/sentinel"

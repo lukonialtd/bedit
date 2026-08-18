@@ -698,9 +698,28 @@ fn poll_track_after_first_read(
         );
         track.baseline = current;
         trace_session(track, "publish-complete", &track.baseline);
+        mark_published(track, created.number);
     }
     Ok(())
 }
+
+#[cfg(debug_assertions)]
+fn mark_published(track: &Track, number: u64) {
+    let Some(marker) = env::var_os("BEDIT_PUBLICATION_MARKER") else {
+        return;
+    };
+    use std::io::Write;
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(marker)
+    {
+        let _ = writeln!(file, "{}\t{number}", track.path.display());
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn mark_published(_track: &Track, _number: u64) {}
 
 #[cfg(debug_assertions)]
 fn trace_session(track: &Track, event: &str, content: &[u8]) {

@@ -26,7 +26,7 @@ while [ "$run" -le "$REPEATS" ]; do
 set nomore
 let g:store = $BEDIT_TEST_STORE
 let g:marker = $BEDIT_TEST_DISCOVERY_MARKER
-let g:trace = $BEDIT_SESSION_TRACE
+let g:publications = $BEDIT_TEST_PUBLICATION_MARKER
 function! WaitForDiscovery(path)
   let expected = fnamemodify(a:path, ':p')
   for attempt in range(1000)
@@ -37,22 +37,15 @@ function! WaitForDiscovery(path)
 endfunction
 function! WaitForPublication(expected)
   for attempt in range(1000)
-    let publications = 0
-    if filereadable(g:trace)
-      for line in readfile(g:trace)
-        if stridx(line, ' event=publish-complete ') >= 0
-          let publications += 1
-        endif
-      endfor
-    endif
+    let publications = filereadable(g:publications) ? len(readfile(g:publications)) : 0
     if publications == a:expected | return | endif
     if publications > a:expected | cquit 91 | endif
     sleep 10m
   endfor
   call writefile([
-        \ 'trace=' . g:trace,
-        \ 'readable=' . filereadable(g:trace),
-        \ 'lines=' . string(filereadable(g:trace) ? readfile(g:trace) : [])
+        \ 'marker=' . g:publications,
+        \ 'readable=' . filereadable(g:publications),
+        \ 'lines=' . string(filereadable(g:publications) ? readfile(g:publications) : [])
         \ ], $BEDIT_TEST_VIM_DIAGNOSTIC)
   cquit 92
 endfunction
@@ -83,6 +76,7 @@ EOF
     BEDIT_POLL_SECS=0.01 BEDIT_DISCOVERY_SECS=0.01 \
     BEDIT_DISCOVERY_MARKER="$BASE/discovered" BEDIT_TEST_STORE="$STORE" \
     BEDIT_TEST_DISCOVERY_MARKER="$BASE/discovered" BEDIT_SESSION_TRACE="$BASE/trace" \
+    BEDIT_PUBLICATION_MARKER="$BASE/publications" BEDIT_TEST_PUBLICATION_MARKER="$BASE/publications" \
     BEDIT_TEST_VIM_DIAGNOSTIC="$BASE/vim-diagnostic" \
     timeout --foreground --signal=TERM --kill-after=2 25 "$ROOT/target/debug/bvi-rust" \
     -N -u NONE -i NONE -n -es a.txt -S "$BASE/session.vim") >"$BASE/out" 2>"$BASE/err" || {
