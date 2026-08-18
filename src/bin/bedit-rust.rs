@@ -5,14 +5,14 @@ fn main() {
         args.first().map(String::as_str),
         Some("--trusted-install-helper")
     ) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Err(error) = bedit::installer::main(&args[1..]) {
             eprintln!("bedit: trusted installer helper failed: {error}");
             std::process::exit(2);
         } else {
             return;
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             eprintln!("bedit: secure installation is supported only on Linux");
             std::process::exit(2);

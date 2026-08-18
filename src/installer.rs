@@ -22,6 +22,25 @@ pub fn main(args: &[String]) -> io::Result<()> {
     } else {
         Some(absolute(&args[2])?)
     };
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: geteuid has no pointer arguments or ownership effects.
+        if unsafe { libc::geteuid() } == 0 || config.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "privileged macOS installation is unsupported; use a non-root user install",
+            ));
+        }
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "HOME is required"))?;
+        if !prefix.starts_with(&home) || prefix == home {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "macOS user install prefix must be below HOME",
+            ));
+        }
+    }
     let mode = match args[3].as_str() {
         "named" | "transparent" => args[3].as_str(),
         _ => {

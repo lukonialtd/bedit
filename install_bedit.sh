@@ -93,9 +93,8 @@ elif [ -x /bin/uname ]; then
 else
   die 'cannot determine platform securely'
 fi
-if [ "$("$BEDIT_UNAME" -s)" != Linux ]; then
-  die 'secure installation is supported only on Linux'
-fi
+platform=$("$BEDIT_UNAME" -s)
+case $platform in Linux|Darwin) ;; *) die 'secure installation is supported only on Linux and macOS' ;; esac
 
 case ${SCOPE:-user} in user|system) ;; *) die '--scope must be user or system' ;; esac
 case ${MODE:-named} in named|transparent) ;; *) die '--mode must be named or transparent' ;; esac
@@ -141,6 +140,9 @@ if [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
 fi
 
 SCOPE=${SCOPE:-user}
+if [ "$platform" = Darwin ] && [ "$SCOPE" != user ]; then
+  die 'privileged macOS installation is unsupported; use --scope user'
+fi
 if [ -z "$MODE" ]; then if [ "$SCOPE" = system ]; then MODE=transparent; else MODE=named; fi; fi
 if [ -z "$PREFIX" ]; then
   if [ "$SCOPE" = user ]; then
