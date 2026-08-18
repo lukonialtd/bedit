@@ -24,9 +24,9 @@ while [ "$run" -le "$REPEATS" ]; do
   done
   cat >"$BASE/session.vim" <<'EOF'
 set nomore
-let g:store = $BEDIT_TEST_STORE
-let g:marker = $BEDIT_TEST_DISCOVERY_MARKER
-let g:publications = $BEDIT_TEST_PUBLICATION_MARKER
+let g:base = fnamemodify(getcwd(), ':h')
+let g:marker = g:base . '/discovered'
+let g:publications = g:base . '/publications'
 function! WaitForDiscovery(path)
   let expected = fnamemodify(a:path, ':p')
   for attempt in range(1000)
@@ -46,7 +46,7 @@ function! WaitForPublication(expected)
         \ 'marker=' . g:publications,
         \ 'readable=' . filereadable(g:publications),
         \ 'lines=' . string(filereadable(g:publications) ? readfile(g:publications) : [])
-        \ ], $BEDIT_TEST_VIM_DIAGNOSTIC)
+        \ ], g:base . '/vim-diagnostic')
   cquit 92
 endfunction
 " Let the already-started wrapper enter its polling loop before this
