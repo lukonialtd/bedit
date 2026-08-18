@@ -109,7 +109,7 @@ export async function run(): Promise<void> {
   assert.equal(revisionCount(), 0, 'dirty creates no revision');
   assert.equal(await existing.save(), true);
   await settle();
-  assert.equal(revisionCount(), 1, 'successful changed save creates one revision');
+  assert.equal(revisionCount(), 1, `successful changed save creates one revision; ${bedit.statusDetail()}`);
   assert.equal(await existing.save(), true);
   await settle();
   assert.equal(revisionCount(), 1, 'successful no-op save creates no revision');
