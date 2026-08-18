@@ -122,11 +122,13 @@ jobs:
           rustup default "$RUST_VERSION"
       - run: cargo build --locked --bins
       - name: Create and self-verify Linux repository
-        run: tests/cross_platform_repo.sh create "$RUNNER_TEMP/linux-repo" target/debug
+        run: |
+          tests/cross_platform_repo.sh create "$RUNNER_TEMP/linux-repo" target/debug
+          tar -czf "$RUNNER_TEMP/linux-repo.tar.gz" -C "$RUNNER_TEMP" linux-repo
       - uses: actions/upload-artifact@v4
         with:
           name: linux-repo
-          path: ${{ runner.temp }}/linux-repo
+          path: ${{ runner.temp }}/linux-repo.tar.gz
           if-no-files-found: error
 
   macos-runtime:
@@ -150,6 +152,11 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Record native runner identity
+        run: |
+          sw_vers
+          uname -a
+          uname -m
       - name: Install real-editor acceptance dependencies
         run: |
           brew install coreutils emacs nano neovim
@@ -170,15 +177,19 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: linux-repo
-          path: ${{ runner.temp }}/linux-repo
+          path: ${{ runner.temp }}/linux-repo-artifact
       - name: Read Linux-created repository without conversion
-        run: tests/cross_platform_repo.sh verify "$RUNNER_TEMP/linux-repo" target/debug
+        run: |
+          tar -xzf "$RUNNER_TEMP/linux-repo-artifact/linux-repo.tar.gz" -C "$RUNNER_TEMP"
+          tests/cross_platform_repo.sh verify "$RUNNER_TEMP/linux-repo" target/debug
       - name: Create macOS repository for Linux
-        run: tests/cross_platform_repo.sh create "$RUNNER_TEMP/macos-repo" target/debug
+        run: |
+          tests/cross_platform_repo.sh create "$RUNNER_TEMP/macos-repo" target/debug
+          tar -czf "$RUNNER_TEMP/macos-repo-${{ matrix.arch }}.tar.gz" -C "$RUNNER_TEMP" macos-repo
       - uses: actions/upload-artifact@v4
         with:
           name: macos-repo-${{ matrix.arch }}
-          path: ${{ runner.temp }}/macos-repo
+          path: ${{ runner.temp }}/macos-repo-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
       - name: Native package and truthful archive validation
         run: |
@@ -200,6 +211,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: macos-repo-ARM64
-          path: ${{ runner.temp }}/macos-repo
+          path: ${{ runner.temp }}/macos-repo-artifact
       - name: Read macOS-created repository without conversion
-        run: tests/cross_platform_repo.sh verify "$RUNNER_TEMP/macos-repo" target/debug
+        run: |
+          tar -xzf "$RUNNER_TEMP/macos-repo-artifact/macos-repo-ARM64.tar.gz" -C "$RUNNER_TEMP"
+          tests/cross_platform_repo.sh verify "$RUNNER_TEMP/macos-repo" target/debug
