@@ -462,3 +462,18 @@ migration. It is intentionally not a verbatim conversation transcript.
     with a real Extension Development Host before making lifecycle claims,
     use small TDD commits, do not touch `/opt/bedit`, do not push, stop at the
     VS Code review point, and do not begin JetBrains or Xcode work.
+
+69. Independently review commits `9a65ac9`, `dafc91c`, `8e059af`, and
+    `66fd5db` for compliance with the IDE architecture, lifecycle, save,
+    security, and testing requirements; report evidence-backed findings
+    without implementing fixes.
+
+70. Accept the three IDE review findings and fix them before further work:
+    bind immutable persisted bytes to each successful save, serialize lifecycle
+    work per logical file while retaining cross-file concurrency, prove rapid
+    saves and restart/idempotency deterministically, make Save As reliably
+    fail closed using real VS Code lifecycle evidence, and negotiate a bounded
+    untrusted client/editor label without affecting trusted identity. Preserve
+    all core mutation/security semantics, do not package or push, do not begin
+    other IDEs, use small TDD commits, run the full specified verification, and
+    stop for review.

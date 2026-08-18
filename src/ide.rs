@@ -54,6 +54,7 @@ struct Cached {
 pub struct Session {
     store: Store,
     negotiated: bool,
+    client: Option<String>,
     tracks: BTreeMap<PathBuf, Track>,
     requests: BTreeMap<String, Cached>,
     request_order: VecDeque<String>,
@@ -70,6 +71,7 @@ impl Session {
         Self {
             store,
             negotiated: false,
+            client: None,
             tracks: BTreeMap::new(),
             requests: BTreeMap::new(),
             request_order: VecDeque::new(),
@@ -146,10 +148,34 @@ impl Session {
                     false,
                 );
             }
+            let client = match string_param(&request.params, "client") {
+                Ok(client) if valid_client(client) => client,
+                _ => {
+                    return failure(
+                        &request.id,
+                        "invalid_client",
+                        "client must match [a-z][a-z0-9-]{0,31}",
+                        false,
+                    )
+                }
+            };
+            if self
+                .client
+                .as_deref()
+                .is_some_and(|current| current != client)
+            {
+                return failure(
+                    &request.id,
+                    "client_conflict",
+                    "client identity cannot change within a session",
+                    false,
+                );
+            }
+            self.client = Some(client.to_owned());
             self.negotiated = true;
             return success(
                 &request.id,
-                json!({"version": VERSION, "server": "bedit-ide"}),
+                json!({"version": VERSION, "server": "bedit-ide", "client": client}),
             );
         }
         if !self.negotiated {
@@ -265,7 +291,7 @@ impl Session {
             response.id.clone_from(&request.id);
             return response;
         }
-        let path = match existing_path(&request.params) {
+        let path = match path_param(&request.params, "path", true) {
             Ok(path) => path,
             Err(error) => return error.with_id(&request.id),
         };
@@ -277,15 +303,15 @@ impl Session {
                 false,
             );
         };
-        let current = match fs::read(&path) {
+        let current = match save_content(&request.params) {
             Ok(bytes) => bytes,
-            Err(error) => return io_failure(&request.id, "read_failed", error),
+            Err(error) => return error.with_id(&request.id),
         };
+        let client = self.client.as_deref().expect("negotiated client");
         let response = if current == track.baseline {
             success(&request.id, json!({"path": path, "created": false}))
         } else {
-            match mutation::create_revision(&self.store, &path, "vscode", &track.baseline, &current)
-            {
+            match mutation::create_revision(&self.store, &path, client, &track.baseline, &current) {
                 Ok(created) => {
                     track.baseline = current;
                     success(
@@ -397,7 +423,11 @@ impl Session {
             Ok(revision) => revision,
             Err(error) => return error.with_id(&request.id),
         };
-        match mutation::restore_revision(&self.store, &revision, true, "vscode-restore") {
+        let editor = format!(
+            "{}-restore",
+            self.client.as_deref().expect("negotiated client")
+        );
+        match mutation::restore_revision(&self.store, &revision, true, &editor) {
             Ok(created) => {
                 if let Ok(bytes) = fs::read(&revision.access.path) {
                     self.tracks.insert(
@@ -493,6 +523,35 @@ fn string_param<'a>(params: &'a Value, name: &str) -> Result<&'a str, ErrorTempl
         .get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| ErrorTemplate::new("invalid_request", &format!("{name} must be a string")))
+}
+
+fn valid_client(client: &str) -> bool {
+    let mut chars = client.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_lowercase())
+        && client.len() <= 32
+        && chars.all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+}
+
+fn save_content(params: &Value) -> Result<Vec<u8>, ErrorTemplate> {
+    let content = params
+        .get("content")
+        .and_then(Value::as_object)
+        .ok_or_else(|| ErrorTemplate::new("invalid_content", "content must be an object"))?;
+    if content.get("encoding").and_then(Value::as_str) != Some("base64") {
+        return Err(ErrorTemplate::new(
+            "unsupported_encoding",
+            "content encoding must be base64",
+        ));
+    }
+    let data = content
+        .get("data")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ErrorTemplate::new("invalid_content", "content data must be a string"))?;
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| ErrorTemplate::new("invalid_content", "content data is not valid base64"))
 }
 
 struct ErrorTemplate {
@@ -615,7 +674,25 @@ mod tests {
         session.handle_line(&json!({"v":1,"id":id,"method":method,"params":params}).to_string())
     }
     fn hello(session: &mut Session) {
-        assert!(call(session, "hello", "hello", json!({"versions":[1]})).ok);
+        assert!(
+            call(
+                session,
+                "hello",
+                "hello",
+                json!({"versions":[1],"client":"vscode"})
+            )
+            .ok
+        );
+    }
+    fn saved(path: &Path, save_id: &str, bytes: &[u8]) -> Value {
+        json!({
+            "path": path,
+            "save_id": save_id,
+            "content": {
+                "encoding": "base64",
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes)
+            }
+        })
     }
 
     #[test]
@@ -631,7 +708,7 @@ mod tests {
             &mut session,
             "save-req",
             "successful_save",
-            json!({"path":path,"save_id":"save-1"}),
+            saved(&path, "save-1", b"two\n"),
         );
         assert_eq!(first.result.as_ref().unwrap()["created"], true);
         assert_eq!(session.store.revisions().unwrap().len(), 1);
@@ -640,7 +717,7 @@ mod tests {
                 &mut session,
                 "save-req",
                 "successful_save",
-                json!({"path":path,"save_id":"save-1"})
+                saved(&path, "save-1", b"two\n")
             ),
             first
         );
@@ -649,7 +726,7 @@ mod tests {
                 &mut session,
                 "save-retry-new-request",
                 "successful_save",
-                json!({"path":path,"save_id":"save-1"})
+                saved(&path, "save-1", b"two\n")
             )
             .result,
             first.result
@@ -660,7 +737,7 @@ mod tests {
                 &mut session,
                 "noop",
                 "successful_save",
-                json!({"path":path,"save_id":"save-2"})
+                saved(&path, "save-2", b"two\n")
             )
             .result
             .unwrap()["created"],
@@ -672,7 +749,7 @@ mod tests {
                 &mut session,
                 "again",
                 "successful_save",
-                json!({"path":path,"save_id":"save-3"})
+                saved(&path, "save-3", b"three\n")
             )
             .ok
         );
@@ -692,7 +769,7 @@ mod tests {
                 &mut session,
                 "first",
                 "successful_save",
-                json!({"path":path,"save_id":"first"})
+                saved(&path, "first", b"created\n")
             )
             .ok
         );
@@ -714,7 +791,7 @@ mod tests {
                 &mut session,
                 "save",
                 "successful_save",
-                json!({"path":renamed,"save_id":"second"})
+                saved(&renamed, "second", b"changed\n")
             )
             .ok
         );
@@ -774,6 +851,19 @@ mod tests {
                 .code,
             "id_conflict"
         );
+        let mut invalid = Session::new(Store::new(session.store.config().clone()));
+        assert_eq!(
+            call(
+                &mut invalid,
+                "bad-client",
+                "hello",
+                json!({"versions":[1],"client":"VS Code/../../actor"})
+            )
+            .error
+            .unwrap()
+            .code,
+            "invalid_client"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -801,7 +891,7 @@ mod tests {
             &mut session,
             "save",
             "successful_save",
-            json!({"path":path,"save_id":"concurrent"}),
+            saved(&path, "concurrent", b"ide\n"),
         );
         let cli_number = writer.join().unwrap();
         let ide_number = ide.result.unwrap()["revision"].as_u64().unwrap();
@@ -826,11 +916,40 @@ mod tests {
                 &mut restarted,
                 "after",
                 "successful_save",
-                json!({"path":path,"save_id":"after-restart"})
+                saved(&path, "after-restart", b"after restart\n")
             )
             .ok
         );
         assert_eq!(restarted.store.revisions().unwrap().len(), 3);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn supplied_save_bytes_preserve_every_intermediate_state_and_client_metadata() {
+        let (root, mut session) = fixture();
+        let path = root.join("rapid.txt");
+        fs::write(&path, b"zero\n").unwrap();
+        hello(&mut session);
+        assert!(call(&mut session, "open", "track_existing", json!({"path":path})).ok);
+
+        // The live pathname is already at the final state before any queued
+        // request is processed. Each request must still publish its own bytes.
+        fs::write(&path, b"three\n").unwrap();
+        for (id, bytes) in [
+            ("rapid-1", b"one\n".as_slice()),
+            ("rapid-2", b"two\n".as_slice()),
+            ("rapid-3", b"three\n".as_slice()),
+        ] {
+            assert!(call(&mut session, id, "successful_save", saved(&path, id, bytes)).ok);
+        }
+        let revisions = session.store.revisions().unwrap();
+        assert_eq!(revisions.len(), 3);
+        assert_eq!(session.store.render(&revisions[0]).unwrap(), b"one\n");
+        assert_eq!(session.store.render(&revisions[1]).unwrap(), b"two\n");
+        assert_eq!(session.store.render(&revisions[2]).unwrap(), b"three\n");
+        assert!(revisions
+            .iter()
+            .all(|revision| revision.access.editor == "vscode"));
         fs::remove_dir_all(root).unwrap();
     }
 }
