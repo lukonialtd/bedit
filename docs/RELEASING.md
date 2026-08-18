@@ -11,7 +11,7 @@ only by pushing an explicit `vX.Y.Z` tag whose version exactly matches
    smoke gates. Validate release metadata with:
 
 ```sh
-scripts/release_metadata.py check-tag --tag v0.1.0
+scripts/release_metadata.py check-tag --tag v0.1.1
 tests/ci_release_engineering.sh
 ```
 

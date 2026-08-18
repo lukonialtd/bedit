@@ -29,7 +29,7 @@ for name in bedit bed bvi bnvim bnano bpico bemacs; do
     fail "$name-rust contains debug repository race hook"
   fi
 done
-[ "$("$RELEASE/payload/bedit-rust" --version)" = 'bedit 0.1.0' ] || fail 'version mismatch'
+[ "$("$RELEASE/payload/bedit-rust" --version)" = 'bedit 0.1.1' ] || fail 'version mismatch'
 "$RELEASE/payload/bedit-rust" --editor-registry | grep -Fx 'vi bvi' >/dev/null || fail 'registry boundary'
 HOME="$TMP/home" "$RELEASE/install_bedit.sh" --non-interactive --scope user \
   --path-update no --mode transparent --prefix "$PREFIX" >"$TMP/install.out" 2>"$TMP/install.err" ||

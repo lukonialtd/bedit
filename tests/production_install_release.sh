@@ -13,7 +13,7 @@ make_payload() {
     cat >"$dir/$name-rust" <<EOF
 #!/bin/sh
 case \${1-} in --trusted-install-helper) exec '$ROOT/target/release/bedit-rust' "\$@";; esac
-case \${1-} in --version|-V) echo 'bedit 0.1.0'; exit 0;; esac
+case \${1-} in --version|-V) echo 'bedit 0.1.1'; exit 0;; esac
 case \${1-} in --editor-registry) printf '%s\n' 'vi bvi' 'vim bvi' 'view bvi' 'ex bvi' 'rvim bvi' 'rview bvi' 'nvim bnvim' 'nano bnano' 'rnano bnano' 'pico bpico' 'emacs bemacs' 'emacs-nox bemacs' 'xemacs bemacs' 'ed bed' 'micro bvi' 'joe bvi' 'jstar bvi' 'jed bvi' 'mcedit bvi'; exit 0;; esac
 if [ -n "\${BEDIT_EDITOR_ALIAS-}" ]; then
   old_ifs=\$IFS; IFS=:
@@ -59,7 +59,7 @@ if "$ROOT/install_bedit.sh" --non-interactive --scope invalid --from-build "$PAY
 if "$ROOT/install_bedit.sh" --non-interactive --mode invalid --from-build "$PAYLOAD" >/dev/null 2>&1; then fail 'invalid mode accepted'; fi
 if "$ROOT/install_bedit.sh" --non-interactive --prefix relative --from-build "$PAYLOAD" >/dev/null 2>&1; then fail 'relative prefix accepted'; fi
 if "$ROOT/install_bedit.sh" --non-interactive --prefix /usr/bin --from-build "$PAYLOAD" >/dev/null 2>&1; then fail '/usr/bin prefix accepted'; fi
-"$ROOT/target/debug/bedit-rust" --version | grep -Fx 'bedit 0.1.0' >/dev/null || fail 'stable version output'
+"$ROOT/target/debug/bedit-rust" --version | grep -Fx 'bedit 0.1.1' >/dev/null || fail 'stable version output'
 
 # User/named defaults install the complete named command set without config/root.
 HOME="$TMP/user-home" PATH=/usr/bin:/bin "$ROOT/install_bedit.sh" --non-interactive --scope user --from-build "$PAYLOAD" >"$TMP/user.out"
@@ -151,7 +151,7 @@ HOME="$TMP/custom-home" PATH=/usr/bin:/bin "$ROOT/install_bedit.sh" --non-intera
 HOME="$TMP/custom-home" PATH=/usr/bin:/bin "$ROOT/install_bedit.sh" --non-interactive --scope user --prefix "$SPACE" --from-build "$PAYLOAD" >/dev/null
 [ -x "$SPACE/libexec/bedit/current/bedit-rust" ] || fail 'space prefix install'
 PAYLOAD2="$TMP/payload2"; make_payload "$PAYLOAD2"
-sed 's/bedit 0\.1\.0/bedit 0.2.0/' "$PAYLOAD2/bedit-rust" >"$PAYLOAD2/bedit-rust.new"; mv "$PAYLOAD2/bedit-rust.new" "$PAYLOAD2/bedit-rust"; chmod 755 "$PAYLOAD2/bedit-rust"
+sed 's/bedit 0\.1\.1/bedit 0.2.0/' "$PAYLOAD2/bedit-rust" >"$PAYLOAD2/bedit-rust.new"; mv "$PAYLOAD2/bedit-rust.new" "$PAYLOAD2/bedit-rust"; chmod 755 "$PAYLOAD2/bedit-rust"
 old_current=$(readlink "$SPACE/libexec/bedit/current")
 HOME="$TMP/custom-home" PATH=/usr/bin:/bin "$ROOT/install_bedit.sh" --non-interactive --scope user --prefix "$SPACE" --from-build "$PAYLOAD2" >/dev/null
 "$SPACE/bin/bedit" --version | grep -Fx 'bedit 0.2.0' >/dev/null || fail 'upgrade did not publish new payload'
@@ -219,7 +219,7 @@ done
 mkdir "$TMP/no-cargo"; printf '#!/bin/sh\nexit 99\n' >"$TMP/no-cargo/cargo"; chmod 755 "$TMP/no-cargo/cargo"
 HOME="$TMP/release-home" PATH="$TMP/no-cargo:/usr/bin:/bin" \
   "$RELEASE_DIR/install_bedit.sh" --non-interactive --scope user --prefix "$TMP/release-prefix" >/dev/null
-"$TMP/release-prefix/bin/bedit" --version | grep -Fx 'bedit 0.1.0' >/dev/null || fail 'extracted release install'
+"$TMP/release-prefix/bin/bedit" --version | grep -Fx 'bedit 0.1.1' >/dev/null || fail 'extracted release install'
 first_hash=$(sha256sum "$DIST/bedit-linux-x86_64.tar.gz" | awk '{print $1}')
 "$ROOT/scripts/package_release.py" --target linux-x86_64 --binary-dir "$PAYLOAD" --output "$DIST" >/dev/null
 [ "$(sha256sum "$DIST/bedit-linux-x86_64.tar.gz" | awk '{print $1}')" = "$first_hash" ] || fail 'release archive is not deterministic'

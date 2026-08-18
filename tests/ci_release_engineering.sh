@@ -17,13 +17,13 @@ grep -F "ansi.sub(b'', seen)" "$ARCHIVE_VERIFIER" >/dev/null ||
   fail 'release archive verifier does not inspect rendered terminal text'
 
 # Tag validation is exact and derived from Cargo.toml, not duplicated metadata.
-"$METADATA" check-tag --tag v0.1.0 >/dev/null
-if "$METADATA" check-tag --tag v0.1.1 >"$TMP/tag.out" 2>"$TMP/tag.err"; then
+"$METADATA" check-tag --tag v0.1.1 >/dev/null
+if "$METADATA" check-tag --tag v0.1.2 >"$TMP/tag.out" 2>"$TMP/tag.err"; then
   fail 'mismatched tag was accepted'
 fi
-grep -F 'does not match Cargo.toml version 0.1.0' "$TMP/tag.err" >/dev/null ||
+grep -F 'does not match Cargo.toml version 0.1.1' "$TMP/tag.err" >/dev/null ||
   fail 'mismatched tag diagnostic is unclear'
-if "$METADATA" check-tag --tag 0.1.0 >/dev/null 2>&1; then
+if "$METADATA" check-tag --tag 0.1.1 >/dev/null 2>&1; then
   fail 'tag without v prefix was accepted'
 fi
 

@@ -20,7 +20,7 @@ cargo test --locked --lib tui::tests
 cargo test --locked --lib mutation::tests::macos_privileged_mirror_remains_fail_closed -- --exact
 cargo test --locked --lib mutation::tests::macos_normal_restore_and_get_semantics -- --exact
 cargo build --locked --bins
-[ "$(target/debug/bedit-rust --version)" = 'bedit 0.1.0' ] || fail 'version boundary'
+[ "$(target/debug/bedit-rust --version)" = 'bedit 0.1.1' ] || fail 'version boundary'
 target/debug/bedit-rust --editor-registry | grep -Fx 'vi bvi' >/dev/null || fail 'editor registry'
 tests/real_editor_acceptance.sh
 echo '[macos-policy][PASS] normal-user trusted mutation, concurrency, presentation, and real editors'
