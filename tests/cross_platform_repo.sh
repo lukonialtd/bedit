@@ -10,10 +10,14 @@ fail() { echo "[repo-compat][FAIL] $*" >&2; exit 1; }
 case $mode in
   create)
     [ ! -e "$fixture" ] || fail 'create fixture already exists'
-    ed_binary=$(command -v ed 2>/dev/null || true)
+    ed_binary=$(PATH=/usr/bin:/bin command -v ed 2>/dev/null || true)
     if [ -z "$ed_binary" ] || [ ! -x "$ed_binary" ]; then
       fail 'ed is required'
     fi
+    if LC_ALL=C grep -a -m 1 'Bedit transparent editor shim' "$ed_binary" >/dev/null 2>&1; then
+      fail "resolved ed is a Bedit shim: $ed_binary"
+    fi
+    echo "[repo-compat] resolved real ed: $ed_binary"
     mkdir -p "$fixture/work" "$fixture/store" "$fixture/home"
     printf 'before transfer\n' >"$fixture/work/portable.txt"
     printf '1c\nafter transfer\n.\nw\nq\n' |
