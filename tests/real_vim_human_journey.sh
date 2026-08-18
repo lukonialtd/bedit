@@ -35,11 +35,15 @@ function! WaitForDiscovery(path)
   endwhile
   cquit 90
 endfunction
+function! IsRevisionRecord(name, leaf)
+  let parts = split(a:name, '::_::', 1)
+  return len(parts) == 4 && parts[1] ==# a:leaf && parts[3] ==# 'a'
+endfunction
 function! WaitForRevision(leaf, expected)
   let deadline = reltimefloat(reltime()) + 10.0
   while reltimefloat(reltime()) < deadline
     let records = isdirectory(g:store . '/access')
-          \ ? filter(readdir(g:store . '/access'), {_, name -> name =~# '::_::' . escape(a:leaf, '.') . '::_::[0-9]\+::_::a$'})
+          \ ? filter(readdir(g:store . '/access'), {_, name -> IsRevisionRecord(name, a:leaf)})
           \ : []
     if len(records) == a:expected | return | endif
     if len(records) > a:expected | cquit 91 | endif
