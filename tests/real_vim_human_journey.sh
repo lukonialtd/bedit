@@ -22,71 +22,72 @@ while [ "$run" -le "$REPEATS" ]; do
     printf '%s before\n' "$file" >"$WORK/$file.txt"
     cp "$WORK/$file.txt" "$BASE/$file.before"
   done
-  cat >"$BASE/session.vim" <<'EOF'
-set nomore
-let g:base = fnamemodify(getcwd(), ':h')
-let g:marker = g:base . '/discovered'
-let g:publications = g:base . '/publications'
-function! WaitForDiscovery(path)
-  let expected = fnamemodify(a:path, ':p')
-  for attempt in range(1000)
-    if filereadable(g:marker) && index(readfile(g:marker), expected) >= 0 | return | endif
-    sleep 10m
-  endfor
-  cquit 90
-endfunction
-function! WaitForPublication(expected)
-  for attempt in range(1000)
-    let publications = filereadable(g:publications) ? len(readfile(g:publications)) : 0
-    if publications == a:expected | return | endif
-    if publications > a:expected | cquit 91 | endif
-    sleep 10m
-  endfor
-  call writefile([
-        \ 'marker=' . g:publications,
-        \ 'readable=' . filereadable(g:publications),
-        \ 'lines=' . string(filereadable(g:publications) ? readfile(g:publications) : [])
-        \ ], g:base . '/vim-diagnostic')
-  cquit 92
-endfunction
-" Let the already-started wrapper enter its polling loop before this
-" non-interactive script performs the first write and begins waiting on it.
-sleep 500m
-call setline(1, 'a save one')
-write
-call WaitForPublication(1)
-split b.txt
-call WaitForDiscovery(expand('%:p'))
-call setline(1, 'b saved')
-write
-call WaitForPublication(2)
-vsplit c.txt
-call WaitForDiscovery(expand('%:p'))
-call setline(1, 'c saved')
-write
-call WaitForPublication(3)
-buffer a.txt
-call setline(1, 'a save two')
-write
-call WaitForPublication(4)
-quitall
-EOF
-  (cd "$WORK" && HOME="$BASE/home" BEDIT_HOME="$STORE" BEDIT_EDITOR="$VIM" \
-    BEDIT_TESTING=1 \
-    BEDIT_POLL_SECS=0.01 BEDIT_DISCOVERY_SECS=0.01 \
-    BEDIT_DISCOVERY_MARKER="$BASE/discovered" BEDIT_TEST_STORE="$STORE" \
-    BEDIT_TEST_DISCOVERY_MARKER="$BASE/discovered" BEDIT_SESSION_TRACE="$BASE/trace" \
-    BEDIT_PUBLICATION_MARKER="$BASE/publications" BEDIT_TEST_PUBLICATION_MARKER="$BASE/publications" \
-    BEDIT_TEST_VIM_DIAGNOSTIC="$BASE/vim-diagnostic" \
-    timeout --foreground --signal=TERM --kill-after=2 25 "$ROOT/target/debug/bvi-rust" \
-    -N -u NONE -i NONE -n -es a.txt -S "$BASE/session.vim") >"$BASE/out" 2>"$BASE/err" || {
+  ROOT_ENV=$ROOT BASE_ENV=$BASE WORK_ENV=$WORK STORE_ENV=$STORE VIM_ENV=$VIM \
+    timeout --foreground --signal=TERM --kill-after=2 30 python3 - <<'PY' >"$BASE/out" 2>"$BASE/err" || {
+import os, pathlib, pexpect, time
+
+base = pathlib.Path(os.environ['BASE_ENV'])
+work = pathlib.Path(os.environ['WORK_ENV'])
+env = os.environ.copy()
+env.update(HOME=str(base / 'home'), BEDIT_HOME=os.environ['STORE_ENV'],
+           BEDIT_EDITOR=os.environ['VIM_ENV'], BEDIT_TESTING='1',
+           BEDIT_POLL_SECS='0.01', BEDIT_DISCOVERY_SECS='0.01',
+           BEDIT_DISCOVERY_MARKER=str(base / 'discovered'),
+           BEDIT_SESSION_TRACE=str(base / 'trace'),
+           BEDIT_PUBLICATION_MARKER=str(base / 'publications'))
+child = pexpect.spawn(str(pathlib.Path(os.environ['ROOT_ENV']) / 'target/debug/bvi-rust'),
+                     ['-N', '-u', 'NONE', '-i', 'NONE', '-n', 'a.txt'],
+                     cwd=str(work), env=env, encoding='utf-8', timeout=15)
+time.sleep(0.5)
+
+def command(text):
+    child.send('\x1b:' + text + '\r')
+
+def wait_lines(path, expected):
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        lines = path.read_text().splitlines() if path.exists() else []
+        if len(lines) == expected:
+            return
+        if len(lines) > expected:
+            raise RuntimeError(f'{path.name}: expected {expected}, found {len(lines)}')
+        time.sleep(0.01)
+    raise RuntimeError(f'{path.name}: timed out waiting for {expected}')
+
+def wait_discovery(path):
+    marker = base / 'discovered'
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if marker.exists() and str(path) in marker.read_text().splitlines():
+            return
+        time.sleep(0.01)
+    raise RuntimeError(f'discovery timed out for {path}')
+
+command("call setline(1, 'a save one') | write")
+wait_lines(base / 'publications', 1)
+command('split b.txt')
+wait_discovery(work / 'b.txt')
+command("call setline(1, 'b saved') | write")
+wait_lines(base / 'publications', 2)
+command('vsplit c.txt')
+wait_discovery(work / 'c.txt')
+command("call setline(1, 'c saved') | write")
+wait_lines(base / 'publications', 3)
+command('buffer a.txt')
+command("call setline(1, 'a save two') | write")
+wait_lines(base / 'publications', 4)
+command('quitall')
+child.expect(pexpect.EOF)
+child.close()
+if child.exitstatus != 0:
+    raise RuntimeError(f'Vim exited {child.exitstatus}')
+PY
       sed -n '1,120p' "$BASE/err" >&2
       [ ! -f "$BASE/discovered" ] || { echo 'discovered:' >&2; sed -n '1,40p' "$BASE/discovered" >&2; }
       echo 'access records:' >&2
       find "$STORE/access" -type f -print 2>/dev/null >&2 || true
       find "$BASE" -maxdepth 4 -type f -print >&2 || true
       [ ! -f "$BASE/trace" ] || { echo 'session trace:' >&2; sed -n '1,80p' "$BASE/trace" >&2; }
-      [ ! -f "$BASE/vim-diagnostic" ] || { echo 'Vim diagnostic:' >&2; sed -n '1,20p' "$BASE/vim-diagnostic" >&2; }
       fail 'bounded editor journey failed'
     }
   [ "$(count "$STORE" a.txt)" -eq 2 ] || fail 'a.txt revision count'
