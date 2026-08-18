@@ -45,6 +45,9 @@ function! WaitForRevision(leaf, expected)
   endwhile
   cquit 92
 endfunction
+" Let the already-started wrapper enter its polling loop before this
+" non-interactive script performs the first write and begins waiting on it.
+sleep 500m
 call setline(1, 'a save one')
 write
 call WaitForRevision('a.txt', 1)
