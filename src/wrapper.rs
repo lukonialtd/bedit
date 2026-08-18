@@ -175,6 +175,20 @@ struct DirectoryEvent {
     created: bool,
 }
 
+fn coalesce_directory_events(events: Vec<DirectoryEvent>) -> Vec<DirectoryEvent> {
+    let mut coalesced = BTreeMap::new();
+    for event in events {
+        coalesced
+            .entry(event.path)
+            .and_modify(|created| *created |= event.created)
+            .or_insert(event.created);
+    }
+    coalesced
+        .into_iter()
+        .map(|(path, created)| DirectoryEvent { path, created })
+        .collect()
+}
+
 #[cfg(target_os = "linux")]
 impl DirectoryEventDiscovery {
     fn new(tracks: &[Track]) -> io::Result<Self> {
@@ -261,7 +275,7 @@ impl DirectoryEventDiscovery {
                 offset += size;
             }
         }
-        Ok(result)
+        Ok(coalesce_directory_events(result))
     }
 }
 
@@ -301,7 +315,7 @@ impl DirectoryEventDiscovery {
             }));
             *known = current;
         }
-        Ok(result)
+        Ok(coalesce_directory_events(result))
     }
 }
 
@@ -1349,6 +1363,24 @@ mod tests {
         assert!(!option_takes_value(&vi, "-x"));
         assert!(option_takes_value(&emacs, "--eval"));
         assert!(option_takes_value(&emacs, "--execute"));
+    }
+
+    #[test]
+    fn created_directory_event_wins_when_open_and_create_are_coalesced() {
+        let path = PathBuf::from("new.txt");
+        let events = coalesce_directory_events(vec![
+            DirectoryEvent {
+                path: path.clone(),
+                created: false,
+            },
+            DirectoryEvent {
+                path: path.clone(),
+                created: true,
+            },
+        ]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].path, path);
+        assert!(events[0].created);
     }
 
     #[test]
