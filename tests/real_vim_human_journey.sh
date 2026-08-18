@@ -51,6 +51,7 @@ def command(text):
     child.send(':')
     child.send(text)
     child.sendcontrol('m')
+    child.expect('\x1b\\[\\?25h')
 
 def wait_lines(path, expected):
     deadline = time.time() + 10
