@@ -326,17 +326,17 @@ impl DirectoryEventDiscovery {
         Ok(coalesce_directory_events(result))
     }
 
-    fn knew(&self, target: &Path) -> bool {
+    fn knew(&self, target: &Path) -> Option<bool> {
         let Some(parent) = target.parent() else {
-            return false;
+            return None;
         };
         let parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
         let Some(name) = target.file_name() else {
-            return false;
+            return None;
         };
         self.watches
             .get(&parent)
-            .is_some_and(|known| known.contains(Path::new(name)))
+            .map(|known| known.contains(Path::new(name)))
     }
 }
 
@@ -590,7 +590,8 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
                 let created = |target: &Path| {
                     event_discovery
                         .as_ref()
-                        .is_some_and(|events| !events.knew(target))
+                        .and_then(|events| events.knew(target))
+                        == Some(false)
                 };
                 #[cfg(not(target_os = "macos"))]
                 let created = |_target: &Path| false;
@@ -1420,8 +1421,12 @@ mod tests {
         let discovery = DirectoryEventDiscovery::new(&[track]).unwrap();
         fs::write(&created, b"after\n").unwrap();
 
-        assert!(discovery.knew(&existing));
-        assert!(!discovery.knew(&created));
+        assert_eq!(discovery.knew(&existing), Some(true));
+        assert_eq!(discovery.knew(&created), Some(false));
+        assert_eq!(
+            discovery.knew(Path::new("/usr/lib/libSystem.B.dylib")),
+            None
+        );
         fs::remove_dir_all(base).unwrap();
     }
 

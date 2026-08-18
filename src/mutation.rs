@@ -476,7 +476,7 @@ fn generate_diff(path: &Path, baseline: &[u8], represented: &[u8]) -> io::Result
             let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
             if let Some(end) = text.find('\n') {
                 text.replace_range(..end, &format!("--- {}@before", path.display()));
-                if let Some(start) = text[end + 1..].find("+++ ").map(|v| v + end + 1) {
+                if let Some(start) = text.find("\n+++ ").map(|value| value + 1) {
                     if let Some(finish) = text[start..].find('\n').map(|v| v + start) {
                         text.replace_range(start..finish, &format!("+++ {}@saved", path.display()));
                     }
@@ -556,6 +556,19 @@ mod tests {
     use std::collections::HashSet;
     use std::os::unix::fs::symlink;
     use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn generated_diff_rewrites_headers_for_long_destination_paths() {
+        let path = PathBuf::from(format!(
+            "/opt/homebrew/{}/library.dylib",
+            "component".repeat(32)
+        ));
+        let diff =
+            String::from_utf8(generate_diff(&path, b"before\n", b"after\n").unwrap()).unwrap();
+
+        assert!(diff.starts_with(&format!("--- {}@before\n", path.display())));
+        assert!(diff.contains(&format!("+++ {}@saved\n", path.display())));
+    }
 
     #[test]
     fn concurrent_scratch_nonces_are_unique() {
