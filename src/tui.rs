@@ -2291,6 +2291,7 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("work")).unwrap();
+        let base = fs::canonicalize(base).unwrap();
         let a = base.join("work/a.txt");
         let b = base.join("work/b.txt");
         fs::write(&a, "three\n").unwrap();
@@ -2542,6 +2543,7 @@ mod tests {
             .join(format!("bedit-tui-sudo-actor-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("work")).unwrap();
+        let base = fs::canonicalize(base).unwrap();
         let path = base.join("work/a.txt");
         fs::write(&path, "after\n").unwrap();
         let mut config = Config::load(base.join("store"), &base.join("missing"), &base).unwrap();

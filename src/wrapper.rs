@@ -1704,6 +1704,7 @@ mod tests {
         let base = env::temp_dir().join(format!("bedit-dual-session-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("work")).unwrap();
+        let base = fs::canonicalize(base).unwrap();
         let first = base.join("work/a.txt");
         let second = base.join("work/b.txt");
         fs::write(&first, "one\n").unwrap();
@@ -1790,6 +1791,7 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("work")).unwrap();
+        let base = fs::canonicalize(base).unwrap();
         let path = base.join("work/demo.txt");
         fs::write(&path, "original\n").unwrap();
         let store = discovery_store(&base);
@@ -1849,6 +1851,7 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("work")).unwrap();
+        let base = fs::canonicalize(base).unwrap();
         let path = base.join("work/demo.txt");
         fs::write(&path, "before\n").unwrap();
         let store = discovery_store(&base);
