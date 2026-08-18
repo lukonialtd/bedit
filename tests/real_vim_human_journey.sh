@@ -26,6 +26,7 @@ while [ "$run" -le "$REPEATS" ]; do
 set nomore
 let g:store = $BEDIT_TEST_STORE
 let g:marker = $BEDIT_TEST_DISCOVERY_MARKER
+let g:trace = $BEDIT_SESSION_TRACE
 function! WaitForDiscovery(path)
   let deadline = reltimefloat(reltime()) + 10.0
   let expected = fnamemodify(a:path, ':p')
@@ -35,20 +36,12 @@ function! WaitForDiscovery(path)
   endwhile
   cquit 90
 endfunction
-function! IsRevisionRecord(name, leaf)
-  let marker = '::_::' . a:leaf . '::_::'
-  let marker_at = stridx(a:name, marker)
-  if marker_at < 0 | return 0 | endif
-  let tail = strpart(a:name, marker_at + strlen(marker))
-  let parts = split(tail, '::_::', 1)
-  return len(parts) == 2 && parts[0] !=# ''
-        \ && string(str2nr(parts[0])) ==# parts[0] && parts[1] ==# 'a'
-endfunction
 function! WaitForRevision(leaf, expected)
   let deadline = reltimefloat(reltime()) + 10.0
+  let published = 'event=publish-complete path=' . fnamemodify(a:leaf, ':p') . ' '
   while reltimefloat(reltime()) < deadline
-    let records = isdirectory(g:store . '/access')
-          \ ? filter(readdir(g:store . '/access'), {_, name -> IsRevisionRecord(name, a:leaf)})
+    let records = filereadable(g:trace)
+          \ ? filter(readfile(g:trace), {_, line -> stridx(line, published) >= 0})
           \ : []
     if len(records) == a:expected | return | endif
     if len(records) > a:expected | cquit 91 | endif
