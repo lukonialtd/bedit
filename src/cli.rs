@@ -188,10 +188,11 @@ fn canonical_candidate(query: &str) -> io::Result<PathBuf> {
 fn resolve<'a>(
     rows: &'a [Revision],
     query: &str,
+    allow_missing_live: bool,
 ) -> Result<(PathBuf, Vec<&'a Revision>), CliError> {
     let full = canonical_candidate(query).map_err(|e| CliError::raw(e.to_string(), 255))?;
     let selected: Vec<_> = rows.iter().filter(|r| r.access.path == full).collect();
-    if !selected.is_empty() {
+    if !selected.is_empty() && (allow_missing_live || full.exists()) {
         return Ok((full, selected));
     }
     if !full.exists() {
@@ -225,7 +226,7 @@ fn tag(store: &Store, args: &[String]) -> Result<(), CliError> {
         return Err(CliError::raw(TAG_USAGE, 255));
     }
     let rows = revisions(store)?;
-    let (path, selected) = resolve(&rows, &args[0])?;
+    let (path, selected) = resolve(&rows, &args[0], true)?;
     let (number, words) = if args.len() >= 3 && args[1].chars().all(|c| c.is_ascii_digit()) {
         (args[1].parse::<u64>().unwrap_or(0), &args[2..])
     } else {
@@ -254,7 +255,7 @@ fn restore(store: &Store, flag: &str, args: &[String]) -> Result<(), CliError> {
         return Err(CliError::raw(USAGE, 255));
     }
     let rows = revisions(store)?;
-    let (path, selected) = resolve(&rows, &args[0])?;
+    let (path, selected) = resolve(&rows, &args[0], false)?;
     let number = match args.get(1) {
         Some(v) => v
             .parse::<u64>()
@@ -351,7 +352,7 @@ fn goto(store: &Store, args: &[String]) -> Result<(), CliError> {
         return Err(CliError::raw("usage: bedit -goto FILE TAG\n", 255));
     }
     let rows = revisions(store)?;
-    let (path, selected) = resolve(&rows, &args[0])?;
+    let (path, selected) = resolve(&rows, &args[0], false)?;
     let needle = args[1..].join(" ");
     let revision = selected
         .iter()
@@ -584,7 +585,7 @@ fn history(store: &Store, query: Option<&String>, out: &Output) -> Result<(), Cl
 fn get(store: &Store, flag: &str, args: &[String], out: &Output) -> Result<(), CliError> {
     let q = args.first().ok_or_else(|| CliError::raw(USAGE, 255))?;
     let rows = revisions(store)?;
-    let (path, selected) = resolve(&rows, q)?;
+    let (path, selected) = resolve(&rows, q, true)?;
     let latest = args.get(1).is_none();
     let rev = match args.get(1) {
         Some(v) => v
@@ -763,7 +764,7 @@ fn diff_cmd(store: &Store, args: &[String], out: &Output) -> Result<(), CliError
         ));
     }
     let rows = revisions(store)?;
-    let (path, selected) = resolve(&rows, &args[0])?;
+    let (path, selected) = resolve(&rows, &args[0], true)?;
     let r1n = args[1].parse::<u64>().map_err(|_| {
         CliError::raw(
             "usage: bedit -d FILE REV\n       bedit -d FILE REV1 REV2\n",
@@ -1048,10 +1049,38 @@ mod actor_presentation_tests {
         };
 
         let rows = [revision];
-        let Ok((resolved, selected)) = resolve(&rows, path.to_str().unwrap()) else {
+        let Ok((resolved, selected)) = resolve(&rows, path.to_str().unwrap(), true) else {
             panic!("exact stored path did not resolve");
         };
         assert_eq!(resolved, path);
         assert_eq!(selected.len(), 1);
+    }
+
+    #[test]
+    fn exact_stored_path_does_not_resolve_for_mutation_when_live_file_is_missing() {
+        let path = PathBuf::from(format!(
+            "/bedit-local-mutation-missing-{}/portable.txt",
+            std::process::id()
+        ));
+        assert!(!path.exists());
+        let revision = Revision {
+            key: "portable".into(),
+            leaf: "portable.txt".into(),
+            number: 1,
+            access: crate::store::AccessRecord {
+                epoch: 1,
+                stamp: "1970-01-01 00:00:01 +0000".into(),
+                path: path.clone(),
+                editor: "ed".into(),
+            },
+            backup: "/tmp/backup".into(),
+            diff: None,
+            tag: None,
+            actor: "tester".into(),
+        };
+
+        let rows = [revision];
+        let error = resolve(&rows, path.to_str().unwrap(), false).unwrap_err();
+        assert_eq!(error.code, 1);
     }
 }
