@@ -651,7 +651,7 @@ fn run(spec: WrapperSpec, args: Vec<String>) -> io::Result<i32> {
 fn family_discovery_profile(family: EditorFamily) -> Option<DiscoveryProfile> {
     match family {
         EditorFamily::Vim => Some(DiscoveryProfile::Vim),
-        EditorFamily::Neovim => cfg!(target_os = "linux").then_some(DiscoveryProfile::Neovim),
+        EditorFamily::Neovim => Some(DiscoveryProfile::Neovim),
         EditorFamily::Nano => Some(DiscoveryProfile::Nano),
         EditorFamily::Emacs => Some(DiscoveryProfile::Emacs),
         EditorFamily::Ed
@@ -1100,7 +1100,7 @@ fn profiled_discovery_candidate(
 fn discovery_profile(wrapper: &str) -> Option<DiscoveryProfile> {
     match wrapper {
         "bvi" => Some(DiscoveryProfile::Vim),
-        "bnvim" if cfg!(target_os = "linux") => Some(DiscoveryProfile::Neovim),
+        "bnvim" => Some(DiscoveryProfile::Neovim),
         "bnano" => Some(DiscoveryProfile::Nano),
         "bemacs" => Some(DiscoveryProfile::Emacs),
         _ => None,
@@ -1576,10 +1576,7 @@ mod tests {
     #[test]
     fn linux_discovery_profiles_cover_supported_wrappers() {
         assert_eq!(discovery_profile("bvi"), Some(DiscoveryProfile::Vim));
-        assert_eq!(
-            discovery_profile("bnvim"),
-            cfg!(target_os = "linux").then_some(DiscoveryProfile::Neovim)
-        );
+        assert_eq!(discovery_profile("bnvim"), Some(DiscoveryProfile::Neovim));
         assert_eq!(discovery_profile("bnano"), Some(DiscoveryProfile::Nano));
         assert_eq!(discovery_profile("bpico"), None);
         assert_eq!(discovery_profile("bemacs"), Some(DiscoveryProfile::Emacs));
@@ -1593,9 +1590,7 @@ mod tests {
         }) {
             let expected = match alias.family {
                 EditorFamily::Vim => Some(DiscoveryProfile::Vim),
-                EditorFamily::Neovim => {
-                    cfg!(target_os = "linux").then_some(DiscoveryProfile::Neovim)
-                }
+                EditorFamily::Neovim => Some(DiscoveryProfile::Neovim),
                 EditorFamily::Nano => Some(DiscoveryProfile::Nano),
                 EditorFamily::Emacs => Some(DiscoveryProfile::Emacs),
                 EditorFamily::Ed
@@ -1856,6 +1851,7 @@ mod tests {
     #[test]
     fn macos_platform_selects_lsof_discovery_for_supported_profiles() {
         assert!(platform_discovery(DiscoveryProfile::Vim).is_some());
+        assert!(platform_discovery(DiscoveryProfile::Neovim).is_some());
         assert!(platform_discovery(DiscoveryProfile::Nano).is_some());
         assert!(platform_discovery(DiscoveryProfile::Emacs).is_some());
     }
