@@ -39,7 +39,7 @@ export class StdioIntegration implements Integration {
 
   static async start(command: string): Promise<StdioIntegration> {
     const integration = new StdioIntegration(command);
-    await integration.request('hello', { versions: [1] });
+    await integration.request('hello', { versions: [1], client: 'vscode' });
     const capabilities = await integration.request('capabilities');
     if (capabilities.remote_files !== false || capabilities.save_as_overwrite !== false) {
       integration.dispose();

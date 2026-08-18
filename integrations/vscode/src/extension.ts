@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { readFileSync } from 'node:fs';
 import { ProtectionController, ProtectionState } from './controller';
 import { StdioIntegration } from './protocol';
 
@@ -20,6 +21,23 @@ function update(state: ProtectionState, nextDetail: string): void {
   status.text = labels[state];
   status.tooltip = nextDetail;
   status.show();
+}
+
+function saved(document: vscode.TextDocument): void {
+  if (document.uri.scheme !== 'file') {
+    void controller?.saved(ref(document), new Uint8Array());
+    return;
+  }
+  try {
+    // Capture synchronously at the event boundary. Awaiting workspace.fs or
+    // rereading in the agent could observe a later successful save.
+    const persistedBytes = readFileSync(document.uri.fsPath);
+    void controller?.saved(ref(document), persistedBytes);
+  } catch (error) {
+    const message = `Bedit could not capture saved bytes: ${error instanceof Error ? error.message : String(error)}`;
+    update('unavailable', message);
+    void vscode.window.showWarningMessage(message);
+  }
 }
 
 async function start(): Promise<void> {
@@ -51,7 +69,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(document => controller?.opened(ref(document))));
   context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => controller?.changed(ref(event.document))));
   context.subscriptions.push(vscode.workspace.onWillSaveTextDocument(event => controller?.willSave(ref(event.document))));
-  context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document => controller?.saved(ref(document))));
+  context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(saved));
   context.subscriptions.push(vscode.workspace.onWillCreateFiles(event => event.waitUntil(controller?.willCreate(event.files.filter(uri => uri.scheme === 'file').map(uri => uri.fsPath)) ?? Promise.resolve())));
   context.subscriptions.push(vscode.workspace.onDidCreateFiles(event => controller?.didCreate(event.files.map(uri => uri.fsPath))));
   context.subscriptions.push(vscode.workspace.onDidRenameFiles(event => Promise.all(event.files.map(pair => pair.oldUri.scheme === 'file' && pair.newUri.scheme === 'file' ? controller?.renamed(pair.oldUri.fsPath, pair.newUri.fsPath) : undefined))));
