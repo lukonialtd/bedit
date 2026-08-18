@@ -46,6 +46,11 @@ function! WaitForPublication(expected)
     if len(records) > a:expected | cquit 91 | endif
     sleep 10m
   endwhile
+  call writefile([
+        \ 'trace=' . g:trace,
+        \ 'readable=' . filereadable(g:trace),
+        \ 'lines=' . string(filereadable(g:trace) ? readfile(g:trace) : [])
+        \ ], $BEDIT_TEST_VIM_DIAGNOSTIC)
   cquit 92
 endfunction
 " Let the already-started wrapper enter its polling loop before this
@@ -75,6 +80,7 @@ EOF
     BEDIT_POLL_SECS=0.01 BEDIT_DISCOVERY_SECS=0.01 \
     BEDIT_DISCOVERY_MARKER="$BASE/discovered" BEDIT_TEST_STORE="$STORE" \
     BEDIT_TEST_DISCOVERY_MARKER="$BASE/discovered" BEDIT_SESSION_TRACE="$BASE/trace" \
+    BEDIT_TEST_VIM_DIAGNOSTIC="$BASE/vim-diagnostic" \
     timeout --foreground --signal=TERM --kill-after=2 25 "$ROOT/target/debug/bvi-rust" \
     -N -u NONE -i NONE -n -es a.txt -S "$BASE/session.vim") >"$BASE/out" 2>"$BASE/err" || {
       sed -n '1,120p' "$BASE/err" >&2
@@ -83,6 +89,7 @@ EOF
       find "$STORE/access" -type f -print 2>/dev/null >&2 || true
       find "$BASE" -maxdepth 4 -type f -print >&2 || true
       [ ! -f "$BASE/trace" ] || { echo 'session trace:' >&2; sed -n '1,80p' "$BASE/trace" >&2; }
+      [ ! -f "$BASE/vim-diagnostic" ] || { echo 'Vim diagnostic:' >&2; sed -n '1,20p' "$BASE/vim-diagnostic" >&2; }
       fail 'bounded editor journey failed'
     }
   [ "$(count "$STORE" a.txt)" -eq 2 ] || fail 'a.txt revision count'
