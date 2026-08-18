@@ -327,13 +327,9 @@ impl DirectoryEventDiscovery {
     }
 
     fn knew(&self, target: &Path) -> Option<bool> {
-        let Some(parent) = target.parent() else {
-            return None;
-        };
+        let parent = target.parent()?;
         let parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-        let Some(name) = target.file_name() else {
-            return None;
-        };
+        let name = target.file_name()?;
         self.watches
             .get(&parent)
             .map(|known| known.contains(Path::new(name)))
