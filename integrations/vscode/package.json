@@ -1,0 +1,54 @@
+{
+  "name": "bedit-vscode",
+  "displayName": "Bedit",
+  "description": "Revision protection for local files through the local Bedit repository",
+  "version": "0.1.0",
+  "publisher": "bedit",
+  "license": "GPL-3.0-or-later",
+  "engines": { "vscode": "^1.105.0" },
+  "categories": ["Other"],
+  "extensionKind": ["ui"],
+  "main": "./out/extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Bedit protection starts only after the workspace is trusted.",
+      "restrictedConfigurations": ["bedit.integrationPath"]
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Bedit IDE-1 protects local filesystem files only."
+    }
+  },
+  "contributes": {
+    "commands": [
+      { "command": "bedit.showStatus", "title": "Bedit: Show Status" },
+      { "command": "bedit.restartIntegration", "title": "Bedit: Restart Integration" }
+    ],
+    "configuration": {
+      "title": "Bedit",
+      "properties": {
+        "bedit.integrationPath": {
+          "type": "string",
+          "default": "bedit-ide",
+          "scope": "machine",
+          "description": "Absolute path or command name for the local Bedit IDE integration process."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "check": "tsc -p ./ --noEmit",
+    "test:unit": "npm run compile && node --test out/test/unit/*.test.js",
+    "test:integration": "npm run compile && node ./out/test/runTest.js",
+    "test": "npm run test:unit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/vscode": "^1.125.0",
+    "@vscode/test-electron": "2.5.2",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,63 @@
+import * as vscode from 'vscode';
+import { ProtectionController, ProtectionState } from './controller';
+import { StdioIntegration } from './protocol';
+
+let integration: StdioIntegration | undefined;
+let controller: ProtectionController | undefined;
+let status: vscode.StatusBarItem;
+let detail = 'not started';
+
+function ref(document: vscode.TextDocument) {
+  return { scheme: document.uri.scheme, path: document.uri.fsPath, key: document };
+}
+
+function update(state: ProtectionState, nextDetail: string): void {
+  detail = nextDetail;
+  const labels: Record<ProtectionState, string> = {
+    protected: '$(shield) Bedit: protected', pending: '$(sync~spin) Bedit: pending',
+    unavailable: '$(warning) Bedit: unavailable', unsupported: '$(circle-slash) Bedit: unsupported'
+  };
+  status.text = labels[state];
+  status.tooltip = nextDetail;
+  status.show();
+}
+
+async function start(): Promise<void> {
+  integration?.dispose();
+  integration = undefined;
+  const host = { trusted: vscode.workspace.isTrusted, remote: !!vscode.env.remoteName, web: vscode.env.uiKind === vscode.UIKind.Web };
+  if (host.trusted && !host.remote && !host.web) {
+    try {
+      const configured = vscode.workspace.getConfiguration('bedit').get<string>('integrationPath', 'bedit-ide');
+      integration = await StdioIntegration.start(configured);
+    } catch (error) {
+      update('unavailable', error instanceof Error ? error.message : String(error));
+    }
+  }
+  controller = new ProtectionController(integration, host, {
+    status: update,
+    failure: message => { void vscode.window.showWarningMessage(message); }
+  });
+  for (const document of vscode.workspace.textDocuments) await controller.opened(ref(document));
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
+  status.command = 'bedit.showStatus';
+  context.subscriptions.push(status);
+  context.subscriptions.push(vscode.commands.registerCommand('bedit.showStatus', () => vscode.window.showInformationMessage(`Bedit: ${detail}`)));
+  context.subscriptions.push(vscode.commands.registerCommand('bedit.restartIntegration', start));
+  context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(start));
+  context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(document => controller?.opened(ref(document))));
+  context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => controller?.changed(ref(event.document))));
+  context.subscriptions.push(vscode.workspace.onWillSaveTextDocument(event => controller?.willSave(ref(event.document))));
+  context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document => controller?.saved(ref(document))));
+  context.subscriptions.push(vscode.workspace.onWillCreateFiles(event => event.waitUntil(controller?.willCreate(event.files.filter(uri => uri.scheme === 'file').map(uri => uri.fsPath)) ?? Promise.resolve())));
+  context.subscriptions.push(vscode.workspace.onDidCreateFiles(event => controller?.didCreate(event.files.map(uri => uri.fsPath))));
+  context.subscriptions.push(vscode.workspace.onDidRenameFiles(event => Promise.all(event.files.map(pair => pair.oldUri.scheme === 'file' && pair.newUri.scheme === 'file' ? controller?.renamed(pair.oldUri.fsPath, pair.newUri.fsPath) : undefined))));
+  context.subscriptions.push(vscode.workspace.onDidDeleteFiles(event => Promise.all(event.files.filter(uri => uri.scheme === 'file').map(uri => controller?.deleted(uri.fsPath)))));
+  context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(document => controller?.closed(ref(document))));
+  await start();
+}
+
+export function deactivate(): void { integration?.dispose(); }
