@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::fd::{AsFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
 
 pub struct TrustedDir {
@@ -321,6 +322,7 @@ impl TrustedDir {
         }
         let mut file = self.create_file(staging_name, mode)?;
         let result = (|| {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
             file.write_all(bytes)?;
             file.sync_all()?;
             fs::renameat(&self.fd, staging_name, &self.fd, final_name)?;
@@ -528,10 +530,51 @@ mod tests {
         assert!(repo.open_regular("fifo", false).is_err());
 
         fs::write(base.join("repo/final"), b"attacker").unwrap();
-        assert!(repo
+        let error = repo
             .write_noreplace("final", ".stage", b"replacement", 0o600)
-            .is_err());
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(base.join("repo/final")).unwrap(), b"attacker");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn legitimate_repository_exercises_trusted_dir_api() {
+        let base = base("legitimate-api");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let root = TrustedDir::open_absolute(&base).unwrap();
+        let child = root.child_dir_create("child", 0o700).unwrap();
+        child
+            .write_noreplace("first", ".first-stage", b"one", 0o600)
+            .unwrap();
+        assert_eq!(child.read_file("first").unwrap(), b"one");
+        assert!(child.entries().unwrap().iter().any(|name| name == "first"));
+        assert!(child.stat_nofollow("first").unwrap().st_size == 3);
+        child.rename_noreplace("first", "second").unwrap();
+        child
+            .write_replace("second", ".replace-stage", b"two", 0o600)
+            .unwrap();
+        assert_eq!(
+            child
+                .open_source_regular("second")
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .len(),
+            3
+        );
+        child
+            .symlink_noreplace("link", Path::new("second"))
+            .unwrap();
+        assert_eq!(child.read_link("link").unwrap(), Path::new("second"));
+        child
+            .symlink_replace("link", ".link-stage", Path::new("second"))
+            .unwrap();
+        child.unlink_file("link").unwrap();
+        child.unlink_file("second").unwrap();
+        child.sync().unwrap();
+        root.remove_empty_dir("child").unwrap();
         fs::remove_dir_all(base).unwrap();
     }
 }

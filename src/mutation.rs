@@ -3,7 +3,7 @@ use crate::store::{Revision, Store};
 use crate::trusted_fs::TrustedDir;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,24 +183,19 @@ impl Drop for RepositoryLock {
 }
 
 pub fn replace_live(path: &Path, data: &[u8]) -> io::Result<()> {
-    let parent = path.parent().unwrap_or(Path::new("."));
-    let nonce = nonce();
-    let staged = parent.join(format!(".bedit-restore-{}-{nonce}", std::process::id()));
-    let permissions = fs::metadata(path)?.permissions();
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-            .open(&staged)?;
-        file.write_all(data)?;
-        file.sync_all()?;
-        fs::set_permissions(&staged, permissions)?;
-        fs::rename(&staged, path)
-    })();
-    let _ = fs::remove_file(staged);
-    result
+    let parent_path = path.parent().unwrap_or(Path::new("/"));
+    let leaf = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid live file name"))?;
+    let parent = TrustedDir::open_absolute(parent_path)?;
+    let permissions = parent.open_regular(leaf, false)?.metadata()?.permissions();
+    parent.write_replace(
+        leaf,
+        &staging_name("restore"),
+        data,
+        permissions.mode() & 0o7777,
+    )
 }
 
 pub fn restore_revision(
@@ -1052,6 +1047,53 @@ mod tests {
             b"unchanged\n"
         );
         assert_eq!(fs::read_dir(base.join("victim")).unwrap().count(), 1);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_privileged_mirror_remains_fail_closed() {
+        let base = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("bedit-macos-privileged-boundary-{}", nonce()));
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/file.txt");
+        let canonical = Config::load(base.join("canonical"), &base.join("missing"), &base).unwrap();
+        let mut mirror = Config::load(base.join("mirror"), &base.join("missing"), &base).unwrap();
+        mirror.ownership = Some((unsafe { libc::getuid() }, unsafe { libc::getgid() }));
+        let created = create_revision(
+            &Store::with_mirror(canonical, mirror),
+            &path,
+            "vi",
+            b"before\n",
+            b"after\n",
+        )
+        .unwrap();
+        assert!(created
+            .mirror_warning
+            .unwrap()
+            .contains("supported only on Linux"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_normal_restore_and_get_semantics() {
+        let base = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("bedit-macos-restore-{}", nonce()));
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/file.txt");
+        fs::write(&path, b"after\n").unwrap();
+        let config = Config::load(base.join("store"), &base.join("missing"), &base).unwrap();
+        let store = Store::new(config);
+        create_revision(&store, &path, "vi", b"before\n", b"after\n").unwrap();
+        let revision = store.revisions().unwrap().pop().unwrap();
+        assert_eq!(store.backup(&revision).unwrap(), b"before\n");
+        assert_eq!(store.render(&revision).unwrap(), b"after\n");
+        restore_revision(&store, &revision, false, "restore-backup").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"before\n");
+        assert_eq!(store.revisions().unwrap().len(), 2);
         fs::remove_dir_all(base).unwrap();
     }
 }
