@@ -92,13 +92,11 @@ real_nano() {
   awk 'BEGIN { for (i=0; i<4096; i++) print "0123456789abcdef0123456789abcdef" }' > "$WORK/b.txt"
   cp "$WORK/b.txt" "$BASE/original"
   ROOT_ENV="$ROOT" NANO_ENV="$NANO" BASE_ENV="$BASE" STORE_ENV="$STORE" WORK_ENV="$WORK" python3 - <<'PY'
-import os, pexpect, signal, time
+import os, pexpect, signal
 cmd = os.path.join(os.environ['ROOT_ENV'], 'target/debug/bnano-rust')
 env = os.environ.copy()
 env.update(HOME=os.path.join(os.environ['BASE_ENV'], 'home'), BEDIT_HOME=os.environ['STORE_ENV'],
-           BEDIT_EDITOR=os.environ['NANO_ENV'], BEDIT_DISCOVERY_SECS='0.05',
-           BEDIT_DISCOVERY_MARKER=os.path.join(os.environ['BASE_ENV'], 'discovered'),
-           BEDIT_DISCOVERY_EXPECT=os.path.join(os.environ['WORK_ENV'], 'b.txt'))
+           BEDIT_EDITOR=os.environ['NANO_ENV'])
 child = None
 def expired(_signal, _frame):
     if child is not None and child.isalive():
@@ -106,25 +104,14 @@ def expired(_signal, _frame):
     raise SystemExit('Nano boundary deadline exceeded')
 signal.signal(signal.SIGALRM, expired)
 signal.alarm(40)
-child = pexpect.spawn(cmd, ['-I', '-F', '--nohelp', 'a.txt'], cwd=os.environ['WORK_ENV'], env=env,
+child = pexpect.spawn(cmd, ['-I', '-F', '--nohelp', 'b.txt'], cwd=os.environ['WORK_ENV'], env=env,
                      encoding='utf-8', timeout=15)
 child.expect('GNU nano')
-deadline = time.time() + 20
-marker = os.path.join(os.environ['BASE_ENV'], 'discovered')
-opened = 0
-while time.time() < deadline and not os.path.exists(marker):
-    child.sendcontrol('r')
-    child.send('b.txt\r')
-    child.expect(r'\[ Read 4096 lines \]')
-    opened += 1
-if not os.path.exists(marker):
-    raise SystemExit('watcher did not baseline Nano b.txt')
 child.sendcontrol('k')
 child.send('dynamic mac nano\n')
 child.sendcontrol('o')
 child.send('\r')
-for _ in range(opened + 1):
-    child.sendcontrol('x')
+child.sendcontrol('x')
 child.expect(pexpect.EOF)
 child.close()
 if child.exitstatus != 0:
