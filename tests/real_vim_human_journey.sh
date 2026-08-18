@@ -28,17 +28,15 @@ let g:store = $BEDIT_TEST_STORE
 let g:marker = $BEDIT_TEST_DISCOVERY_MARKER
 let g:trace = $BEDIT_SESSION_TRACE
 function! WaitForDiscovery(path)
-  let deadline = reltimefloat(reltime()) + 10.0
   let expected = fnamemodify(a:path, ':p')
-  while reltimefloat(reltime()) < deadline
+  for attempt in range(1000)
     if filereadable(g:marker) && index(readfile(g:marker), expected) >= 0 | return | endif
     sleep 10m
-  endwhile
+  endfor
   cquit 90
 endfunction
 function! WaitForPublication(expected)
-  let deadline = reltimefloat(reltime()) + 10.0
-  while reltimefloat(reltime()) < deadline
+  for attempt in range(1000)
     let publications = 0
     if filereadable(g:trace)
       for line in readfile(g:trace)
@@ -50,7 +48,7 @@ function! WaitForPublication(expected)
     if publications == a:expected | return | endif
     if publications > a:expected | cquit 91 | endif
     sleep 10m
-  endwhile
+  endfor
   call writefile([
         \ 'trace=' . g:trace,
         \ 'readable=' . filereadable(g:trace),
