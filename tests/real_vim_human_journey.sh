@@ -31,6 +31,7 @@ work = pathlib.Path(os.environ['WORK_ENV'])
 env = os.environ.copy()
 env.update(HOME=str(base / 'home'), BEDIT_HOME=os.environ['STORE_ENV'],
            BEDIT_EDITOR=os.environ['VIM_ENV'], BEDIT_TESTING='1',
+           TERM='xterm-256color',
            BEDIT_POLL_SECS='0.01', BEDIT_DISCOVERY_SECS='0.01',
            BEDIT_DISCOVERY_MARKER=str(base / 'discovered'),
            BEDIT_SESSION_TRACE=str(base / 'trace'),
@@ -38,7 +39,8 @@ env.update(HOME=str(base / 'home'), BEDIT_HOME=os.environ['STORE_ENV'],
 child = pexpect.spawn(str(pathlib.Path(os.environ['ROOT_ENV']) / 'target/debug/bvi-rust'),
                      ['-N', '-u', 'NONE', '-i', 'NONE', '-n', 'a.txt'],
                      cwd=str(work), env=env, encoding='utf-8', timeout=15)
-time.sleep(0.5)
+child.setwinsize(24, 100)
+child.expect('a.txt')
 
 def command(text):
     child.send('\x1b:' + text + '\r')
