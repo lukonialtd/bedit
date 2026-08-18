@@ -913,9 +913,118 @@ mod tests {
 
     #[test]
     fn concurrent_publication_is_complete_across_writer_counts() {
+        #[cfg(not(target_os = "macos"))]
         for writer_count in [2, 4, 8, 16, 64] {
             assert_concurrent_publications(writer_count);
         }
+        #[cfg(target_os = "macos")]
+        for writer_count in [2, 4, 8, 16, 32, 32, 64] {
+            assert_concurrent_process_publications(writer_count);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_concurrent_process_publications(writer_count: usize) {
+        let base = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!(
+                "bedit-process-concurrent-{}-{}",
+                std::process::id(),
+                nonce()
+            ));
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/shared.txt");
+        let store_root = base.join("store");
+        let executable = std::env::current_exe().unwrap();
+        let workers = (0..writer_count)
+            .map(|value| {
+                Command::new(&executable)
+                    .args([
+                        "--exact",
+                        "mutation::tests::concurrent_publication_process_worker",
+                        "--nocapture",
+                    ])
+                    .env("BEDIT_PROCESS_WORKER_STORE", &store_root)
+                    .env("BEDIT_PROCESS_WORKER_PATH", &path)
+                    .env("BEDIT_PROCESS_WORKER_BASE", &base)
+                    .env("BEDIT_PROCESS_WORKER_VALUE", value.to_string())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        for mut worker in workers {
+            assert!(worker.wait().unwrap().success());
+        }
+        let config = Config::load(store_root, &base.join("missing"), &base).unwrap();
+        let store = Store::new(config);
+        let revisions = store.revisions().unwrap();
+        assert_eq!(revisions.len(), writer_count);
+        assert_eq!(
+            revisions
+                .iter()
+                .map(|revision| revision.number)
+                .collect::<Vec<_>>(),
+            (1..=writer_count as u64).collect::<Vec<_>>()
+        );
+        let mut contents = revisions
+            .iter()
+            .map(|revision| String::from_utf8(store.render(revision).unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        contents.sort();
+        let mut expected = (0..writer_count)
+            .map(|value| format!("writer-{value}\n"))
+            .collect::<Vec<_>>();
+        expected.sort();
+        assert_eq!(contents, expected);
+        for directory in [
+            &store.config().root,
+            &store.config().access,
+            &store.config().backups,
+            &store.config().edits,
+        ] {
+            assert!(fs::read_dir(directory).unwrap().all(|entry| {
+                let name = entry.unwrap().file_name();
+                !name.to_string_lossy().starts_with(".bedit-") || name == ".bedit-publication.lock"
+            }));
+        }
+        assert_eq!(
+            fs::read_dir(&store.config().access).unwrap().count(),
+            writer_count
+        );
+        assert_eq!(
+            fs::read_dir(&store.config().backups).unwrap().count(),
+            writer_count
+        );
+        assert_eq!(
+            fs::read_dir(&store.config().edits).unwrap().count(),
+            writer_count
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn concurrent_publication_process_worker() {
+        let Some(store_root) = std::env::var_os("BEDIT_PROCESS_WORKER_STORE") else {
+            return;
+        };
+        let path = PathBuf::from(std::env::var_os("BEDIT_PROCESS_WORKER_PATH").unwrap());
+        let base = PathBuf::from(std::env::var_os("BEDIT_PROCESS_WORKER_BASE").unwrap());
+        let value: usize = std::env::var("BEDIT_PROCESS_WORKER_VALUE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let config = Config::load(PathBuf::from(store_root), &base.join("missing"), &base).unwrap();
+        let before = format!("before-{value}\n");
+        let content = format!("writer-{value}\n");
+        create_revision(
+            &Store::new(config),
+            &path,
+            "vi",
+            before.as_bytes(),
+            content.as_bytes(),
+        )
+        .unwrap();
     }
 
     #[test]
