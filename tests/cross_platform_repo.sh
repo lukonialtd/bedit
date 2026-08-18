@@ -26,11 +26,14 @@ access=$(find "$fixture/store/access" -type f -name '*::_::portable.txt::_::1::_
 stored_path=$(awk -F '\t' 'NR == 1 { print $3 }' "$access")
 editor=$(awk -F '\t' 'NR == 1 { print $4 }' "$access")
 [ "$editor" = ed ] || fail "editor metadata is $editor"
-listing=$(HOME="$fixture/home" BEDIT_HOME="$fixture/store" "$cli" -ls '*' '*')
+listing=$(HOME="$fixture/home" BEDIT_HOME="$fixture/store" "$cli" -ls '*' '*' 2>&1) ||
+  fail "listing command failed: $listing"
 printf '%s\n' "$listing" | grep -F 'portable.txt' >/dev/null || fail 'listing cannot read transferred repository'
-rendered=$(HOME="$fixture/home" BEDIT_HOME="$fixture/store" "$cli" -gbd "$stored_path" 1)
+rendered=$(HOME="$fixture/home" BEDIT_HOME="$fixture/store" "$cli" -gbd "$stored_path" 1 2>&1) ||
+  fail "render command failed: $rendered"
 printf '%s\n' "$rendered" | grep -Fx 'after transfer' >/dev/null || fail 'rendered content mismatch'
-diff=$(HOME="$fixture/home" BEDIT_HOME="$fixture/store" "$cli" -gd "$stored_path" 1)
+diff=$(HOME="$fixture/home" BEDIT_HOME="$fixture/store" "$cli" -gd "$stored_path" 1 2>&1) ||
+  fail "diff command failed: $diff"
 printf '%s\n' "$diff" | grep -F '+after transfer' >/dev/null || fail 'diff body mismatch'
 [ "$(find "$fixture/store/access" -type f | wc -l | tr -d ' ')" -eq 1 ] || fail 'access count'
 [ "$(find "$fixture/store/backups" -type f | wc -l | tr -d ' ')" -eq 1 ] || fail 'backup count'
