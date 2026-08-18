@@ -4,6 +4,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 NVIM=${BEDIT_REAL_NVIM:-$(command -v nvim 2>/dev/null || true)}
 [ -x "$NVIM" ] || { echo '[real-editor:nvim][SKIP] nvim unavailable'; exit 77; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bedit-real-nvim.XXXXXX")
+TMP=$(CDPATH= cd -- "$TMP" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 fail() { echo "[real-editor:nvim][FAIL] $*" >&2; tail -n 15 "$TMP/err" 2>/dev/null || true; exit 1; }
 count() { find "$TMP/store/access" -type f -name "*::_::$1::_::*::_::a" | wc -l; }

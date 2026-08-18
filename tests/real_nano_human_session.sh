@@ -6,6 +6,7 @@ WRAPPER=${BEDIT_NANO_WRAPPER:-$ROOT/target/debug/bnano-rust}
 [ -x "$NANO" ] || { echo '[real-editor:nano][SKIP] nano unavailable'; exit 77; }
 python3 -c 'import pexpect' >/dev/null 2>&1 || { echo '[real-editor:nano][SKIP] python3-pexpect unavailable'; exit 77; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bedit-real-nano.XXXXXX")
+TMP=$(CDPATH= cd -- "$TMP" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 fail() { echo "[real-editor:nano][FAIL] $*" >&2; tail -n 15 "$TMP/err" 2>/dev/null || true; exit 1; }
 mkdir -p "$TMP/work" "$TMP/store" "$TMP/home"; printf 'before\n' >"$TMP/work/a.txt"; cp "$TMP/work/a.txt" "$TMP/a.before"

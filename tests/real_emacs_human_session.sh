@@ -4,6 +4,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 EMACS=${BEDIT_REAL_EMACS:-$(PATH=/usr/bin:/bin command -v emacs 2>/dev/null || true)}
 [ -x "$EMACS" ] || { echo '[real-editor:emacs][SKIP] emacs unavailable'; exit 77; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bedit-real-emacs.XXXXXX")
+TMP=$(CDPATH= cd -- "$TMP" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 fail() { echo "[real-editor:emacs][FAIL] $*" >&2; tail -n 15 "$TMP/err" 2>/dev/null || true; exit 1; }
 count() { find "$TMP/store/access" -type f -name "*::_::$1::_::*::_::a" | wc -l; }
