@@ -405,7 +405,9 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     fn base(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("bedit-trusted-fd-{name}-{}", std::process::id()))
+        fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("bedit-trusted-fd-{name}-{}", std::process::id()))
     }
 
     #[test]

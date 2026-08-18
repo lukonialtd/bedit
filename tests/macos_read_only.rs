@@ -12,7 +12,8 @@ fn presents_preexisting_history_without_mutation() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let base = std::env::temp_dir().join(format!("bedit-macos-read-only-{nonce}"));
+    let temporary = fs::canonicalize(std::env::temp_dir()).unwrap();
+    let base = temporary.join(format!("bedit-macos-read-only-{nonce}"));
     let work = base.join("work");
     let root = base.join("store");
     for child in ["access", "backups", "edits", "dirs", "tags", "actors"] {

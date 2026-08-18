@@ -813,11 +813,13 @@ mod tests {
     }
 
     fn assert_concurrent_publications(writer_count: usize) {
-        let base = std::env::temp_dir().join(format!(
-            "bedit-concurrent-{}-{}",
-            std::process::id(),
-            nonce()
-        ));
+        let base = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!(
+                "bedit-concurrent-{}-{}",
+                std::process::id(),
+                nonce()
+            ));
         fs::create_dir_all(base.join("work")).unwrap();
         let path = base.join("work/shared.txt");
         let config = Config::load(base.join("store"), &base.join("missing"), &base).unwrap();
