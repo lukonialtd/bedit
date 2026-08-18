@@ -10,11 +10,14 @@ fail() { echo "[repo-compat][FAIL] $*" >&2; exit 1; }
 case $mode in
   create)
     [ ! -e "$fixture" ] || fail 'create fixture already exists'
-    [ -x /usr/bin/ed ] || fail '/usr/bin/ed is required'
+    ed_binary=$(command -v ed 2>/dev/null || true)
+    if [ -z "$ed_binary" ] || [ ! -x "$ed_binary" ]; then
+      fail 'ed is required'
+    fi
     mkdir -p "$fixture/work" "$fixture/store" "$fixture/home"
     printf 'before transfer\n' >"$fixture/work/portable.txt"
     printf '1c\nafter transfer\n.\nw\nq\n' |
-      HOME="$fixture/home" BEDIT_HOME="$fixture/store" BEDIT_EDITOR=/usr/bin/ed \
+      HOME="$fixture/home" BEDIT_HOME="$fixture/store" BEDIT_EDITOR="$ed_binary" \
       "$wrapper" "$fixture/work/portable.txt" >/dev/null
     ;;
   verify) ;;
