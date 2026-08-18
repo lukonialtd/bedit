@@ -230,7 +230,7 @@ impl TrustedDir {
         let fd = open_component(
             &self.fd,
             component(name)?,
-            access | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            access | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
         let stat = fs::fstat(&fd)?;
