@@ -190,6 +190,10 @@ fn resolve<'a>(
     query: &str,
 ) -> Result<(PathBuf, Vec<&'a Revision>), CliError> {
     let full = canonical_candidate(query).map_err(|e| CliError::raw(e.to_string(), 255))?;
+    let selected: Vec<_> = rows.iter().filter(|r| r.access.path == full).collect();
+    if !selected.is_empty() {
+        return Ok((full, selected));
+    }
     if !full.exists() {
         let mut message = format!("bedit: There is no {query} in this directory. Either use fully qualified file names or goto the dir and try again.");
         let leaf = Path::new(query)
@@ -212,11 +216,7 @@ fn resolve<'a>(
         }
         return Err(CliError::local(message));
     }
-    let selected: Vec<_> = rows.iter().filter(|r| r.access.path == full).collect();
-    if selected.is_empty() {
-        return Err(CliError::local(format!("bedit: File {query} does not exist in the bedit repo. To add it to the repo, open it in an editor.")));
-    }
-    Ok((full, selected))
+    Err(CliError::local(format!("bedit: File {query} does not exist in the bedit repo. To add it to the repo, open it in an editor.")))
 }
 
 fn tag(store: &Store, args: &[String]) -> Result<(), CliError> {
@@ -1022,5 +1022,36 @@ mod actor_presentation_tests {
 
         assert_eq!(recorded_actor(Some(&revision)), "faf");
         assert_eq!(recorded_actor(None), "");
+    }
+
+    #[test]
+    fn exact_stored_path_resolves_when_live_file_is_on_another_host() {
+        let path = PathBuf::from(format!(
+            "/bedit-cross-platform-missing-{}/portable.txt",
+            std::process::id()
+        ));
+        assert!(!path.exists());
+        let revision = Revision {
+            key: "portable".into(),
+            leaf: "portable.txt".into(),
+            number: 1,
+            access: crate::store::AccessRecord {
+                epoch: 1,
+                stamp: "1970-01-01 00:00:01 +0000".into(),
+                path: path.clone(),
+                editor: "ed".into(),
+            },
+            backup: "/tmp/backup".into(),
+            diff: None,
+            tag: None,
+            actor: "tester".into(),
+        };
+
+        let rows = [revision];
+        let Ok((resolved, selected)) = resolve(&rows, path.to_str().unwrap()) else {
+            panic!("exact stored path did not resolve");
+        };
+        assert_eq!(resolved, path);
+        assert_eq!(selected.len(), 1);
     }
 }
