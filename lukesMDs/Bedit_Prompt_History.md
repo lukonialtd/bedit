@@ -521,3 +521,11 @@ migration. It is intentionally not a verbatim conversation transcript.
     but do not claim native macOS ARM64/Intel acceptance, preserve all IDE-1 and
     repository/security contracts, use small TDD commits, do not touch
     `/opt/bedit`, package releases, push, or begin JetBrains/Xcode work.
+## 2026-08-19 — IDE-3 native VS Code history UX
+
+- Requested VS Code-native history/timeline navigation, read-only historical documents, native diffs, and Bedit-core restores over the existing local repository and machine protocol.
+- Required bounded, adversarially tested protocol access with no TypeScript repository knowledge, plus mixed CLI/VS Code packaged acceptance and native macOS preparation.
+- Required exactly-once restore recovery across agent failure; instructed work to stop before implementation if this needs a broader durable core restore contract rather than an additive reuse of existing operation identity.
+- Approved a minimum additive restore-operation journal under the existing repository lock, with immutable bounded identities, deterministic crash-stage recovery, conflict handling, and no changes to revision layout, locking, trusted filesystem semantics, CLI restore, privilege behavior, or plugin-side mutation. Required another stop if the guarantees prove to need a broader redesign.
+- Approved investigation and implementation of a minimal Linux/macOS trusted-filesystem conditional live replacement primitive, provided comparison and replacement can be coupled against both inode replacement and in-place modification without unsafe check-then-rename behavior; required stopping if native facilities cannot provide that invariant within the existing architecture.
+- Withdrew the stronger arbitrary-writer CAS requirement after feasibility review and defined supported IDE-3 restore as explicit, clean-buffer, normal-user local-file operation using existing Bedit restore semantics. Approved a minimal durable restore journal with visible conflict recovery, then continuation of native history, read-only revision, diff, restore, timeline, bounded history, and packaged Linux acceptance; concurrent external mutation remains a documented unsupported residual limitation.

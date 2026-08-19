@@ -198,7 +198,7 @@ impl Session {
                 json!({
                     "track_existing": true, "track_new": true, "prepare_save": true, "save": true,
                     "rename": true, "forget": true, "history": true,
-                    "revision_read": true, "restore": true,
+                    "list_history": true, "revision_read": true, "durable_restore": true,
                     "save_as_overwrite": true, "remote_files": false,
                     "privileged": false
                 }),
@@ -214,6 +214,7 @@ impl Session {
             "rename" => self.rename(request),
             "forget" => self.forget(request),
             "history" => self.history(request),
+            "list_history" => self.list_history(request),
             "revision_read" => self.revision_read(request),
             "restore" => self.restore(request),
             _ => failure(
@@ -482,6 +483,53 @@ impl Session {
         }
     }
 
+    fn list_history(&self, request: &Request) -> Response {
+        let path = match path_param(&request.params, "path", true) {
+            Ok(path) => path,
+            Err(error) => return error.with_id(&request.id),
+        };
+        let limit = request
+            .params
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(50);
+        if !(1..=100).contains(&limit) {
+            return failure(
+                &request.id,
+                "invalid_request",
+                "limit must be between 1 and 100",
+                false,
+            );
+        }
+        let offset = request
+            .params
+            .get("offset")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let offset = match usize::try_from(offset) {
+            Ok(value) => value,
+            Err(_) => return failure(&request.id, "invalid_request", "offset is too large", false),
+        };
+        match revisions_for(&self.store, &path) {
+            Ok(mut rows) => {
+                rows.reverse();
+                let records: Vec<_> = rows
+                    .iter()
+                    .skip(offset)
+                    .take(limit as usize)
+                    .map(revision_json)
+                    .collect();
+                let next_offset =
+                    (offset + records.len() < rows.len()).then_some(offset + records.len());
+                success(
+                    &request.id,
+                    json!({"path": path, "records": records, "next_offset": next_offset}),
+                )
+            }
+            Err(error) => io_failure(&request.id, "history_failed", error),
+        }
+    }
+
     fn revision_read(&self, request: &Request) -> Response {
         let revision = match self.select_revision(&request.params) {
             Ok(revision) => revision,
@@ -505,12 +553,28 @@ impl Session {
             Ok(revision) => revision,
             Err(error) => return error.with_id(&request.id),
         };
-        let editor = format!(
-            "{}-restore",
-            self.client.as_deref().expect("negotiated client")
-        );
-        match mutation::restore_revision(&self.store, &revision, true, &editor) {
-            Ok(created) => {
+        let restore_id = match string_param(&request.params, "restore_id") {
+            Ok(value) if !value.is_empty() && value.len() <= 128 => value,
+            _ => {
+                return failure(
+                    &request.id,
+                    "invalid_request",
+                    "restore_id must contain 1 to 128 UTF-8 bytes",
+                    false,
+                )
+            }
+        };
+        let expected = match save_content(&request.params) {
+            Ok(bytes) => bytes,
+            Err(error) => return error.with_id(&request.id),
+        };
+        let client = self.client.as_deref().expect("negotiated client");
+        match mutation::restore_ide_revision(&self.store, &revision, client, restore_id, &expected)
+        {
+            Ok(mutation::DurableRestoreResult::Completed {
+                revision: created,
+                recovered,
+            }) => {
                 if let Ok(bytes) = fs::read(&revision.access.path) {
                     self.tracks.insert(
                         revision.access.path.clone(),
@@ -523,9 +587,15 @@ impl Session {
                 }
                 success(
                     &request.id,
-                    json!({"revision": created.number, "warning": created.mirror_warning}),
+                    json!({"revision": created, "state": if recovered { "recovered" } else { "completed" }}),
                 )
             }
+            Ok(mutation::DurableRestoreResult::Conflict) => failure(
+                &request.id,
+                "restore_conflict",
+                "restore operation conflicts with its recorded parameters or live state",
+                false,
+            ),
             Err(error) => io_failure(&request.id, "restore_failed", error),
         }
     }
@@ -551,7 +621,7 @@ impl Session {
 fn revision_json(revision: &Revision) -> Value {
     json!({"revision": revision.number, "epoch": revision.access.epoch,
         "editor": revision.access.editor, "actor": revision.actor,
-        "tag": revision.tag, "backup_only": revision.diff.is_none()})
+        "tag": revision.tag, "kind": if revision.diff.is_none() { "access" } else { "edit" }})
 }
 
 fn revisions_for(store: &Store, path: &Path) -> io::Result<Vec<Revision>> {
@@ -964,13 +1034,94 @@ mod tests {
                 &mut session,
                 "restore",
                 "restore",
-                json!({"path":renamed,"revision":1})
+                json!({"path":renamed,"revision":1,"restore_id":"restore-one","content":{
+                    "encoding":"base64","data":base64::engine::general_purpose::STANDARD.encode(b"outside\n")
+                }})
             )
             .ok
         );
         assert_eq!(fs::read(&renamed).unwrap(), b"changed\n");
         assert!(call(&mut session, "forget", "forget", json!({"path":renamed})).ok);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn durable_restore_recovers_every_journal_boundary_once() {
+        let stages = [
+            "before-restore-reservation",
+            "after-restore-reservation",
+            "before-live-drift-publication",
+            "after-live-drift-publication",
+            "before-live-file-replacement",
+            "after-live-file-replacement",
+            "before-restore-revision-publication",
+            "after-restore-revision-publication",
+            "after-restore-committed",
+        ];
+        for stage in stages {
+            let (root, mut session) = fixture();
+            let path = root.join("restore.txt");
+            fs::write(&path, b"one\n").unwrap();
+            hello(&mut session);
+            call(
+                &mut session,
+                "open",
+                "track_existing",
+                tracked(&path, b"one\n"),
+            );
+            fs::write(&path, b"two\n").unwrap();
+            assert!(
+                call(
+                    &mut session,
+                    "save",
+                    "successful_save",
+                    saved(&path, "save", b"two\n")
+                )
+                .ok
+            );
+            fs::write(&path, b"outside\n").unwrap();
+            let params = json!({"path":path,"revision":1,"restore_id":format!("restore-{stage}"),"content":{
+                "encoding":"base64","data":base64::engine::general_purpose::STANDARD.encode(b"outside\n")
+            }});
+            std::env::set_var("BEDIT_TESTING", "1");
+            std::env::set_var("BEDIT_TEST_RESTORE_FAIL_STAGE", stage);
+            assert!(
+                !call(
+                    &mut session,
+                    &format!("first-{stage}"),
+                    "restore",
+                    params.clone()
+                )
+                .ok
+            );
+            std::env::remove_var("BEDIT_TEST_RESTORE_FAIL_STAGE");
+            let result = call(
+                &mut session,
+                &format!("retry-{stage}"),
+                "restore",
+                params.clone(),
+            );
+            assert!(result.ok, "stage {stage}: {result:?}");
+            let again = call(&mut session, &format!("again-{stage}"), "restore", params);
+            assert!(again.ok);
+            assert_eq!(fs::read(&path).unwrap(), b"two\n", "stage {stage}");
+            let rows = session.store.revisions().unwrap();
+            assert_eq!(rows.len(), 3, "stage {stage}");
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.access.editor == "sync")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.access.editor == "vscode-restore")
+                    .count(),
+                1
+            );
+            std::env::remove_var("BEDIT_TESTING");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

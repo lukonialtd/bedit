@@ -31,6 +31,36 @@ pub enum IdeNoopResult {
     Conflict,
 }
 
+pub enum DurableRestoreResult {
+    Completed { revision: u64, recovered: bool },
+    Conflict,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RestoreState {
+    #[default]
+    Reserved,
+    DriftPublished,
+    LiveReplaced,
+    RestorePublished,
+    Committed,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct RestoreOperation {
+    version: u8,
+    binding: String,
+    path: PathBuf,
+    target_revision: u64,
+    original: Vec<u8>,
+    target: Vec<u8>,
+    represented: Vec<u8>,
+    drift_revision: Option<u64>,
+    restore_revision: Option<u64>,
+    state: RestoreState,
+}
+
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum IdePublicationState {
@@ -519,6 +549,199 @@ pub fn restore_revision(
     }
 }
 
+/// Performs the normal rendered restore semantics with durable IDE operation
+/// identity. The journal is additive metadata; ordinary CLI restore remains
+/// on `restore_revision` and is unchanged.
+pub fn restore_ide_revision(
+    store: &Store,
+    revision: &Revision,
+    client: &str,
+    operation_id: &str,
+    expected_live: &[u8],
+) -> io::Result<DurableRestoreResult> {
+    if operation_id.is_empty() || operation_id.len() > 128 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "restore operation id must contain 1 to 128 UTF-8 bytes",
+        ));
+    }
+    let path = &revision.access.path;
+    let target = store.render(revision)?;
+    let binding = serde_json::to_string(&serde_json::json!({
+        "client": client,
+        "path": path,
+        "revision": revision.number,
+        "expected": base64::engine::general_purpose::STANDARD.encode(expected_live),
+    }))
+    .map_err(io::Error::other)?;
+    let identity = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(format!("{client}\0{operation_id}"));
+    restore_checkpoint("before-restore-reservation")?;
+    let mut operation = {
+        let repository = Repository::open(store.config())?;
+        let _lock = repository.lock()?;
+        match repository.ide_restores.read_file(&identity) {
+            Ok(bytes) => {
+                let existing: RestoreOperation = serde_json::from_slice(&bytes)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                if existing.version != 1 || existing.binding != binding {
+                    return Ok(DurableRestoreResult::Conflict);
+                }
+                existing
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let live = fs::read(path)?;
+                if live != expected_live {
+                    return Ok(DurableRestoreResult::Conflict);
+                }
+                let represented = latest_rendered(store, path)?;
+                let operation = RestoreOperation {
+                    version: 1,
+                    binding,
+                    path: path.clone(),
+                    target_revision: revision.number,
+                    original: live,
+                    target,
+                    represented,
+                    drift_revision: None,
+                    restore_revision: None,
+                    state: RestoreState::Reserved,
+                };
+                repository.ide_restores.write_noreplace(
+                    &identity,
+                    &staging_name("ide-restore"),
+                    &serde_json::to_vec(&operation).map_err(io::Error::other)?,
+                    0o600,
+                )?;
+                operation
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    restore_checkpoint("after-restore-reservation")?;
+    let recovered = operation.state != RestoreState::Reserved;
+
+    if operation.state == RestoreState::Reserved {
+        restore_checkpoint("before-live-drift-publication")?;
+        if operation.represented != operation.original {
+            let durable_identity = format!("{client}\0restore\0{operation_id}\0drift");
+            let fingerprint = format!("drift\0{}", operation.binding);
+            match create_ide_revision(
+                store,
+                path,
+                "sync",
+                &durable_identity,
+                &fingerprint,
+                &operation.represented,
+                &operation.original,
+            )? {
+                IdeRevisionResult::Created(created) | IdeRevisionResult::Replayed(created) => {
+                    operation.drift_revision = Some(created.number)
+                }
+                IdeRevisionResult::Conflict => return Ok(DurableRestoreResult::Conflict),
+            }
+        }
+        restore_checkpoint("after-live-drift-publication")?;
+        operation.state = RestoreState::DriftPublished;
+        write_restore_operation(store, &identity, &operation)?;
+    }
+
+    if operation.state == RestoreState::DriftPublished {
+        restore_checkpoint("before-live-file-replacement")?;
+        match fs::read(path) {
+            Ok(live) if live == operation.original => {
+                replace_live(path, &operation.target)?;
+                restore_checkpoint("after-live-file-replacement")?;
+            }
+            Ok(live) if live == operation.target => {
+                // Recovery after the atomic replacement but before its journal update.
+            }
+            Ok(_) | Err(_) => return Ok(DurableRestoreResult::Conflict),
+        }
+        operation.state = RestoreState::LiveReplaced;
+        write_restore_operation(store, &identity, &operation)?;
+    }
+
+    if operation.state == RestoreState::LiveReplaced {
+        if fs::read(path)? != operation.target {
+            return Ok(DurableRestoreResult::Conflict);
+        }
+        restore_checkpoint("before-restore-revision-publication")?;
+        let durable_identity = format!("{client}\0restore\0{operation_id}\0restore");
+        let fingerprint = format!("restore\0{}", operation.binding);
+        match create_ide_revision(
+            store,
+            path,
+            &format!("{client}-restore"),
+            &durable_identity,
+            &fingerprint,
+            &operation.original,
+            &operation.target,
+        )? {
+            IdeRevisionResult::Created(created) | IdeRevisionResult::Replayed(created) => {
+                operation.restore_revision = Some(created.number)
+            }
+            IdeRevisionResult::Conflict => return Ok(DurableRestoreResult::Conflict),
+        }
+        restore_checkpoint("after-restore-revision-publication")?;
+        operation.state = RestoreState::RestorePublished;
+        write_restore_operation(store, &identity, &operation)?;
+    }
+
+    if operation.state == RestoreState::RestorePublished {
+        if fs::read(path)? != operation.target || operation.restore_revision.is_none() {
+            return Ok(DurableRestoreResult::Conflict);
+        }
+        operation.state = RestoreState::Committed;
+        write_restore_operation(store, &identity, &operation)?;
+    }
+    restore_checkpoint("after-restore-committed")?;
+    Ok(DurableRestoreResult::Completed {
+        revision: operation
+            .restore_revision
+            .expect("committed restore revision"),
+        recovered,
+    })
+}
+
+fn latest_rendered(store: &Store, path: &Path) -> io::Result<Vec<u8>> {
+    let latest = store
+        .revisions()?
+        .into_iter()
+        .filter(|candidate| candidate.access.path == path)
+        .max_by_key(|candidate| candidate.number)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "revision not found"))?;
+    store.render(&latest)
+}
+
+fn write_restore_operation(
+    store: &Store,
+    identity: &str,
+    operation: &RestoreOperation,
+) -> io::Result<()> {
+    let repository = Repository::open(store.config())?;
+    let _lock = repository.lock()?;
+    repository.ide_restores.write_replace(
+        identity,
+        &staging_name("ide-restore-state"),
+        &serde_json::to_vec(operation).map_err(io::Error::other)?,
+        0o600,
+    )
+}
+
+fn restore_checkpoint(stage: &str) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BEDIT_TESTING").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && std::env::var("BEDIT_TEST_RESTORE_FAIL_STAGE").as_deref() == Ok(stage)
+    {
+        return Err(io::Error::other(format!(
+            "injected restore failure at {stage}"
+        )));
+    }
+    let _ = stage;
+    Ok(())
+}
+
 struct Repository {
     root: TrustedDir,
     access: TrustedDir,
@@ -528,6 +751,7 @@ struct Repository {
     tags: TrustedDir,
     actors: TrustedDir,
     ide_publications: TrustedDir,
+    ide_restores: TrustedDir,
     paths: RepositoryPaths,
     actor: String,
     history_owner: String,
@@ -549,6 +773,7 @@ impl Repository {
         let tags = child_for_config(&root, &config.root, &config.tags)?;
         let actors = child_for_config(&root, &config.root, &config.actors)?;
         let ide_publications = root.child_dir_create("ide-publications", 0o700)?;
+        let ide_restores = root.child_dir_create("ide-restores", 0o700)?;
         let repository = Self {
             root,
             access,
@@ -558,6 +783,7 @@ impl Repository {
             tags,
             actors,
             ide_publications,
+            ide_restores,
             paths: RepositoryPaths {
                 access: config.access.clone(),
                 backups: config.backups.clone(),
