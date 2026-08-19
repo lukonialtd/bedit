@@ -60,3 +60,9 @@ preimage and post-save bytes. On every replay Bedit proves the access, backup,
 optional diff/actor, branch, and index-link artifacts. Missing artifacts are a
 recoverable partial transaction: Bedit removes only that reserved slot and
 republishes it exactly once. Mismatched artifacts fail closed as corruption.
+
+Before creating the sidecar, Bedit publishes a temporary valid access-record
+allocation guard. Pre-IDE writers already count that number while allocating,
+so they cannot collide with an in-progress IDE reservation and need no knowledge
+of `ide-publications`. The guard is ignored by legacy history discovery until a
+backup exists and is replaced by final access metadata before that point.

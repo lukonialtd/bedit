@@ -65,10 +65,35 @@ complete revision or removes partial artifacts from only that reserved slot and
 republishes the same number. Existing access, backup, diff, tag, actor, and
 directory records remain unchanged.
 
+For concurrency with pre-IDE binaries, reservation first publishes a valid
+legacy access allocation guard under the same lock. Baseline allocators count
+that revision number without understanding `ide-publications`. The marker is
+recoverable if the IDE dies before writing its sidecar, and is replaced with
+final access metadata before diff/actor/backup artifacts become visible. IDE
+publication orders diff and any actor sidecar before backup, so legacy
+discovery cannot observe incomplete represented content.
+
 The controller records each successful-save event in its pending replay set
 before the per-path queue can be invalidated. Integration replacement therefore
 replays every captured save in order, including saves queued behind an unknown-
 outcome publication.
+
+## IDE identity storage and actor scope
+
+Identity entries are permanent in IDE-1; deletion without a durable retention
+contract would reintroduce duplicate replay. Measured JSON record sizes were
+approximately 3.2 KiB for a 1 KiB document, 175 KiB for 64 KiB, and 700 KiB for
+256 KiB because the identity binds both pre-save and saved bytes. At the 64 KiB
+measurement this projects to roughly 175 MB / 17.5 GB / 175 GB for 1,000 /
+100,000 / 1,000,000 saves. Initial normal-user IDE usage is expected to remain
+well below the high-volume cases, but digest-backed compaction/retention is an
+explicit future operational item; IDE-1 performs no unsafe cleanup.
+
+Supported IDE publication is normal-user only, where runtime actor and history
+owner are the same and no actor sidecar is created. The crash matrix therefore
+does not include `after-actor`. The recovery proof still validates and orders
+an actor sidecar if the shared mutation layer supplies one, without claiming or
+enabling privileged IDE support.
 
 New-file safety requires `onWillCreateFiles` to register `track_new` while the
 destination is absent. `onDidCreateFiles` is too late and is observational

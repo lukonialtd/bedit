@@ -505,3 +505,11 @@ migration. It is intentionally not a verbatim conversation transcript.
     restart, preserve all repository/security/platform contracts, run the full
     verification matrix, commit locally, and stop for review without packaging,
     pushing, or beginning other IDE integrations.
+
+75. Complete IDE-1 acceptance by proving real mixed-version concurrency against
+    exact pre-IDE baseline `5a27fe7` across old-first, reservation-first,
+    partial-publication, repeated, and old-writer-crash cases; fix any revision
+    collision without requiring legacy awareness of IDE metadata, measure and
+    document permanent identity growth without unsafe cleanup, explain why
+    normal-user IDE publication omits the actor-sidecar crash stage, rerun all
+    gates, commit locally, and do not package, push, or start other IDEs.

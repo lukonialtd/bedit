@@ -48,6 +48,8 @@ struct IdePublication {
     leaf: String,
     number: u64,
     created: bool,
+    #[serde(default)]
+    epoch: u64,
     path: PathBuf,
     editor: String,
     has_diff: bool,
@@ -187,13 +189,22 @@ pub fn create_ide_revision(
         (publication, true)
     } else {
         ide_stage_checkpoint("before-reservation")?;
+        let (number, epoch) = repository.reserve_legacy_revision_number(
+            &key,
+            leaf,
+            path,
+            &identity_name,
+            prepared.epoch,
+        )?;
+        ide_stage_checkpoint("after-legacy-reservation")?;
         let publication = IdePublication {
             version: 1,
             fingerprint: fingerprint.to_owned(),
             key: key.clone(),
             leaf: leaf.to_owned(),
-            number: repository.next_revision(&key, leaf)?,
+            number,
             created: true,
+            epoch,
             path: path.to_owned(),
             editor: editor.to_owned(),
             has_diff: prepared.payload.diff.is_some(),
@@ -209,6 +220,8 @@ pub fn create_ide_revision(
         ide_stage_checkpoint("after-reservation")?;
         (publication, false)
     };
+    repository.ensure_legacy_revision_guard(&mut publication, &identity_name, prepared.epoch)?;
+    repository.write_ide_publication(&identity_name, &publication)?;
     if !repository.revision_complete(&publication)? {
         ide_before_publication_checkpoint()?;
         repository.remove_partial_revision(&publication)?;
@@ -334,6 +347,7 @@ pub fn record_ide_noop(
                 leaf: leaf.to_owned(),
                 number: 0,
                 created: false,
+                epoch: 0,
                 path: path.to_owned(),
                 editor: editor.to_owned(),
                 has_diff: false,
@@ -560,6 +574,116 @@ impl Repository {
         RepositoryLock::acquire(&self.root)
     }
 
+    fn reservation_editor(identity_name: &str) -> String {
+        format!("bedit-ide-reserved:{identity_name}")
+    }
+
+    fn reserve_legacy_revision_number(
+        &self,
+        key: &str,
+        leaf: &str,
+        path: &Path,
+        identity_name: &str,
+        epoch: u64,
+    ) -> io::Result<(u64, u64)> {
+        let reservation_editor = Self::reservation_editor(identity_name);
+        let mut found = None;
+        for name in self.access.entries()? {
+            let Some(name) = name.to_str() else { continue };
+            let Some((candidate_key, candidate_leaf, number)) =
+                crate::paths::parse_record_name(name, 'a')
+            else {
+                continue;
+            };
+            if candidate_key != key || candidate_leaf != leaf {
+                continue;
+            }
+            let access = crate::store::parse_access_bytes(&self.access.read_file(name)?)?;
+            if access.path == path
+                && access.editor == reservation_editor
+                && found.replace((number, access.epoch)).is_some()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "multiple legacy IDE allocation guards exist for one identity",
+                ));
+            }
+        }
+        if let Some(reservation) = found {
+            return Ok(reservation);
+        }
+        let number = self.next_revision(key, leaf)?;
+        let name = record_name(key, leaf, number, 'a');
+        let stamp = timestamp(epoch);
+        self.access.write_noreplace(
+            &name,
+            &staging_name("ide-legacy-reservation"),
+            format!(
+                "{epoch}\t{stamp}\t{}\t{reservation_editor}\n",
+                path.display()
+            )
+            .as_bytes(),
+            0o600,
+        )?;
+        Ok((number, epoch))
+    }
+
+    fn ensure_legacy_revision_guard(
+        &self,
+        publication: &mut IdePublication,
+        identity_name: &str,
+        fallback_epoch: u64,
+    ) -> io::Result<()> {
+        let name = record_name(&publication.key, &publication.leaf, publication.number, 'a');
+        let reservation_editor = Self::reservation_editor(identity_name);
+        let needs_write = match self.access.read_file(&name) {
+            Ok(bytes) => {
+                let access = crate::store::parse_access_bytes(&bytes)?;
+                if access.path != publication.path
+                    || (access.editor != reservation_editor && access.editor != publication.editor)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "legacy allocation guard conflicts with another revision",
+                    ));
+                }
+                if publication.epoch == 0 {
+                    publication.epoch = access.epoch;
+                }
+                if access.editor == publication.editor && access.epoch != publication.epoch {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "legacy allocation guard epoch conflicts with another revision",
+                    ));
+                }
+                access.editor == reservation_editor
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if publication.epoch == 0 {
+                    publication.epoch = fallback_epoch;
+                }
+                true
+            }
+            Err(error) => return Err(error),
+        };
+        if !needs_write {
+            return Ok(());
+        }
+        let stamp = timestamp(publication.epoch);
+        self.access.write_replace(
+            &name,
+            &staging_name("ide-legacy-guard"),
+            format!(
+                "{}\t{stamp}\t{}\t{}\n",
+                publication.epoch,
+                publication.path.display(),
+                publication.editor
+            )
+            .as_bytes(),
+            0o600,
+        )
+    }
+
     fn next_revision(&self, key: &str, leaf: &str) -> io::Result<u64> {
         let mut maximum = 0;
         for name in self.access.entries()? {
@@ -719,7 +843,6 @@ impl Repository {
     fn remove_partial_revision(&self, publication: &IdePublication) -> io::Result<()> {
         let branch = self.dirs.child_dir_create(&publication.key, 0o700)?;
         for (directory, kind) in [
-            (&self.access, 'a'),
             (&self.backups, 'b'),
             (&self.edits, 'd'),
             (&self.actors, 'u'),
@@ -775,45 +898,61 @@ impl Repository {
         let actor_name = record_name(key, leaf, number, 'u');
         let mut created: Vec<(&TrustedDir, String)> = Vec::new();
         let result = (|| {
-            self.backups.write_noreplace(
-                &backup_name,
-                &staging_name("backup"),
-                payload.backup,
-                0o600,
-            )?;
-            created.push((&self.backups, backup_name.clone()));
             if ide_faults {
-                ide_stage_checkpoint("after-backup")?;
-            }
-            if let Some(bytes) = payload.diff {
-                self.edits
-                    .write_noreplace(&diff_name, &staging_name("diff"), bytes, 0o600)?;
-                created.push((&self.edits, diff_name.clone()));
-                if ide_faults {
+                if let Some(bytes) = payload.diff {
+                    self.edits
+                        .write_noreplace(&diff_name, &staging_name("diff"), bytes, 0o600)?;
+                    created.push((&self.edits, diff_name.clone()));
                     ide_stage_checkpoint("after-diff")?;
                 }
-            }
-            let stamp = timestamp(*epoch);
-            self.access.write_noreplace(
-                &access_name,
-                &staging_name("access"),
-                format!("{epoch}\t{stamp}\t{}\t{editor}\n", full.display()).as_bytes(),
-                0o600,
-            )?;
-            created.push((&self.access, access_name.clone()));
-            if ide_faults {
-                ide_stage_checkpoint("after-access")?;
-            }
-            if self.actor != self.history_owner {
-                self.actors.write_noreplace(
-                    &actor_name,
-                    &staging_name("actor"),
-                    format!("{}\n", self.actor).as_bytes(),
+                if self.actor != self.history_owner {
+                    self.actors.write_noreplace(
+                        &actor_name,
+                        &staging_name("actor"),
+                        format!("{}\n", self.actor).as_bytes(),
+                        0o600,
+                    )?;
+                    created.push((&self.actors, actor_name.clone()));
+                    ide_stage_checkpoint("after-actor")?;
+                }
+                self.backups.write_noreplace(
+                    &backup_name,
+                    &staging_name("backup"),
+                    payload.backup,
                     0o600,
                 )?;
-                created.push((&self.actors, actor_name));
-                if ide_faults {
-                    ide_stage_checkpoint("after-actor")?;
+                created.push((&self.backups, backup_name.clone()));
+                ide_stage_checkpoint("after-backup")?;
+                ide_stage_checkpoint("after-access")?;
+            } else {
+                self.backups.write_noreplace(
+                    &backup_name,
+                    &staging_name("backup"),
+                    payload.backup,
+                    0o600,
+                )?;
+                created.push((&self.backups, backup_name.clone()));
+                if let Some(bytes) = payload.diff {
+                    self.edits
+                        .write_noreplace(&diff_name, &staging_name("diff"), bytes, 0o600)?;
+                    created.push((&self.edits, diff_name.clone()));
+                }
+                let stamp = timestamp(*epoch);
+                self.access.write_noreplace(
+                    &access_name,
+                    &staging_name("access"),
+                    format!("{epoch}\t{stamp}\t{}\t{editor}\n", full.display()).as_bytes(),
+                    0o600,
+                )?;
+                created.push((&self.access, access_name.clone()));
+                if self.actor != self.history_owner {
+                    self.actors.write_noreplace(
+                        &actor_name,
+                        &staging_name("actor"),
+                        format!("{}\n", self.actor).as_bytes(),
+                        0o600,
+                    )?;
+                    created.push((&self.actors, actor_name.clone()));
                 }
             }
             publish_index_link(

@@ -152,6 +152,7 @@ fn retry_and_count(root: &Path, path: &Path, save_id: &str) -> Value {
 fn every_durable_publication_stage_recovers_exactly_once() {
     for stage in [
         "before-reservation",
+        "after-legacy-reservation",
         "after-reservation",
         "after-publishing",
         "after-backup",
