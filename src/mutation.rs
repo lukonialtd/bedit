@@ -1917,6 +1917,33 @@ mod tests {
         fs::remove_dir_all(base).unwrap();
     }
 
+    #[test]
+    fn ide_restore_metadata_rejects_symlinked_directory_without_touching_victim() {
+        let base = std::env::temp_dir().join(format!(
+            "bedit-restore-metadata-link-{}-{}",
+            std::process::id(),
+            nonce()
+        ));
+        fs::create_dir_all(base.join("work")).unwrap();
+        fs::create_dir_all(base.join("victim")).unwrap();
+        fs::write(base.join("victim/sentinel"), b"unchanged\n").unwrap();
+        let path = base.join("work/file.txt");
+        fs::write(&path, b"after\n").unwrap();
+        let config = Config::load(base.join("repo"), &base.join("missing"), &base).unwrap();
+        let store = Store::new(config);
+        create_revision(&store, &path, "vi", b"before\n", b"after\n").unwrap();
+        let revision = store.revisions().unwrap().pop().unwrap();
+        fs::remove_dir(base.join("repo/ide-restores")).unwrap();
+        symlink(base.join("victim"), base.join("repo/ide-restores")).unwrap();
+        assert!(restore_ide_revision(&store, &revision, "vscode", "opaque", b"after\n").is_err());
+        assert_eq!(
+            fs::read(base.join("victim/sentinel")).unwrap(),
+            b"unchanged\n"
+        );
+        assert_eq!(fs::read_dir(base.join("victim")).unwrap().count(), 1);
+        fs::remove_dir_all(base).unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_privileged_mirror_remains_fail_closed() {

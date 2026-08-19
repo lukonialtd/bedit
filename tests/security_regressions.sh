@@ -9,6 +9,7 @@ cd "$ROOT"
 cargo test --lib mutation::tests::concurrent_writers_publish_unique_complete_revisions -- --exact
 cargo test --lib mutation::tests::mirror_root_symlink_fails_without_touching_victim -- --exact
 cargo test --lib mutation::tests::ide_publication_metadata_rejects_symlinked_directory_without_touching_victim -- --exact
+cargo test --lib mutation::tests::ide_restore_metadata_rejects_symlinked_directory_without_touching_victim -- --exact
 cargo test --lib trusted_fs::tests -- --nocapture
 cargo test --lib installer::tests -- --nocapture
 
