@@ -13,7 +13,13 @@ function backupContents(): string[] {
   const backups = join(process.env.BEDIT_HOME!, 'backups');
   return existsSync(backups) ? readdirSync(backups).map(name => readFileSync(join(backups, name), 'utf8')) : [];
 }
-interface BeditTestApi { whenIdle(): Promise<void>; statusDetail(): string }
+interface BeditTestApi {
+  whenIdle(): Promise<void>;
+  statusDetail(): string;
+  historyRecords(): Promise<Array<{ revision: number; editor: string }>>;
+  openRevision(revision: number): Promise<void>;
+  showDiff(revision: number): Promise<void>;
+}
 let bedit: BeditTestApi;
 let cdp: Cdp;
 async function settle(): Promise<void> { await bedit.whenIdle(); }
@@ -129,6 +135,20 @@ export async function run(): Promise<void> {
   await settle();
   assert.equal(revisionCount(), 2, 'repeated changed save creates one more revision');
 
+  assert.deepEqual((await bedit.historyRecords()).map(row => row.revision), [2, 1]);
+  await bedit.openRevision(1);
+  assert.equal(vscode.window.activeTextEditor?.document.uri.scheme, 'bedit-history');
+  assert.deepEqual(await bedit.historyRecords(), [], 'historical document clears live-file history');
+  await vscode.window.showTextDocument(existing);
+  assert.deepEqual((await bedit.historyRecords()).map(row => row.revision), [2, 1],
+    'returning to the live file refreshes its history');
+  await bedit.showDiff(2);
+  assert.ok(vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputTextDiff);
+  assert.deepEqual(await bedit.historyRecords(), [], 'diff editor clears live-file history');
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  assert.deepEqual(await bedit.historyRecords(), [], 'no active editor clears live-file history');
+  await vscode.window.showTextDocument(existing);
+
   const createdUri = vscode.Uri.file(join(workspace, 'created.txt'));
   const create = new vscode.WorkspaceEdit(); create.createFile(createdUri);
   assert.equal(await vscode.workspace.applyEdit(create), true);
@@ -237,6 +257,24 @@ export async function run(): Promise<void> {
   await settle(); mutateDuringPreparation.dispose();
   assert.equal(revisionCount(), beforeRaced, 'destination mutation after preparation must fail closed');
   assert.equal(readFileSync(overwriteDestination, 'utf8'), 'changed after preparation\n', 'VS Code must not overwrite a destination changed after preparation');
+
+  const sameA = join(workspace, 'same-a', 'shared.txt');
+  const sameB = join(workspace, 'same-b', 'shared.txt');
+  mkdirSync(join(workspace, 'same-a')); mkdirSync(join(workspace, 'same-b'));
+  writeFileSync(sameA, 'a\n'); writeFileSync(sameB, 'b\n');
+  const documentA = await open(join('same-a', 'shared.txt'));
+  await append(documentA, 'a-one\n'); assert.equal(await documentA.save(), true); await settle();
+  assert.deepEqual((await bedit.historyRecords()).map(row => row.revision), [1]);
+  const documentB = await open(join('same-b', 'shared.txt'));
+  await append(documentB, 'b-one\n'); assert.equal(await documentB.save(), true); await settle();
+  await append(documentB, 'b-two\n'); assert.equal(await documentB.save(), true); await settle();
+  assert.deepEqual((await bedit.historyRecords()).map(row => row.revision), [2, 1],
+    'switching same-basename files selects the active canonical path');
+  await bedit.openRevision(1);
+  assert.deepEqual(await bedit.historyRecords(), [], 'file A -> file B -> historical document clears history');
+  await vscode.window.showTextDocument(documentA);
+  assert.deepEqual((await bedit.historyRecords()).map(row => row.revision), [1],
+    'returning to the original same-basename live file refreshes its history');
   for (const event of events) event.dispose();
   cdp.dispose();
 }

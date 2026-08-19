@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as vscode from 'vscode';
 import { Integration, ProtocolResult } from './protocol';
+import { eligibleHistoryPath, previousRevision } from './historyModel';
 
 export interface HistoryRecord {
   revision: number; epoch: number; editor: string; actor: string; tag?: string; kind: 'edit' | 'access';
@@ -39,7 +40,12 @@ export class HistoryProvider implements vscode.TreeDataProvider<HistoryItem>, vs
 
   activePath(): string | undefined {
     const editor = vscode.window.activeTextEditor;
-    if (editor?.document.uri.scheme === 'file') this.path = editor.document.uri.fsPath;
+    const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    this.path = eligibleHistoryPath({
+      scheme: editor?.document.uri.scheme,
+      fsPath: editor?.document.uri.fsPath,
+      isDiff: activeTab?.input instanceof vscode.TabInputTextDiff,
+    });
     return this.path;
   }
 
@@ -52,6 +58,7 @@ export class HistoryProvider implements vscode.TreeDataProvider<HistoryItem>, vs
       const offset = reset ? 0 : (this.nextOffset ?? 0);
       const result = await api.request('list_history', { path, limit: 50, offset });
       const rows = (result.records as HistoryRecord[] | undefined) ?? [];
+      if (this.activePath() !== path) return;
       this.records = reset ? rows : [...this.records, ...rows];
       this.nextOffset = typeof result.next_offset === 'number' ? result.next_offset : undefined;
       this.changed.fire(undefined);
@@ -88,10 +95,14 @@ export class HistoryProvider implements vscode.TreeDataProvider<HistoryItem>, vs
 
   async diff(item?: HistoryItem): Promise<void> {
     const selected = item ?? await this.pick(); if (!selected) return;
-    const previous = [...this.records].reverse().find(row => row.revision < selected.record.revision);
-    const left = previous ? this.historicalUri(selected.path, previous.revision) : vscode.Uri.file(selected.path);
+    const previous = previousRevision(selected.record.revision);
+    if (previous === undefined) {
+      void vscode.window.showInformationMessage('The first Bedit revision has no previous revision.');
+      return;
+    }
+    const left = this.historicalUri(selected.path, previous);
     const right = this.historicalUri(selected.path, selected.record.revision);
-    await vscode.commands.executeCommand('vscode.diff', left, right, `Bedit: revision ${previous?.revision ?? 'current'} ↔ ${selected.record.revision}`);
+    await vscode.commands.executeCommand('vscode.diff', left, right, `Bedit: revision ${previous} ↔ ${selected.record.revision}`);
   }
 
   async restore(item?: HistoryItem): Promise<void> {
