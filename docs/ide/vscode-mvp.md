@@ -20,7 +20,7 @@ the absolute binary), open `integrations/vscode` in VS Code, and press F5.
 
 Production packaging uses `npm run package:vsix` and writes
 `dist/bedit-vscode-0.1.1.vsix`. The package contains only the manifest,
-README/license notice, and four compiled production modules. At runtime the
+README/license notice, and five compiled production modules. At runtime the
 extension resolves a local executable in this order: validated absolute
 user/global override, `$HOME/.local/bin/bedit-ide`, `/usr/local/bin/bedit-ide`,
 then executable regular files found through absolute local PATH entries.
@@ -59,7 +59,13 @@ following public API behavior:
 Unit contract tests additionally cover autosave equivalence, cancelled/failed
 save absence, non-file URIs, untrusted/remote/web hosts, process failure,
 restart, multi-file behavior, discovery/security failures, deterministic lifecycle barriers, and the rule
-that production extension sources never write the Bedit repository. Actual
+that production extension sources never write the Bedit repository. Protocol
+v1 now also has backward-compatible bounded newest-first history pages, opaque
+rendered revision reads, and durable restore operation identity. Restore retry
+reuses durable drift/restore publication identities and returns a deterministic
+conflict for an unrecognized live state. A non-cooperating external writer in
+the narrow existing filesystem replacement interval remains outside the
+supported normal-user IDE model. Actual
 timed autosave, macOS Extension Development Host execution, and remote hosts
 remain unverified at this review point and are not claimed. Deterministic real
 process tests cover kills before publication and after publication before

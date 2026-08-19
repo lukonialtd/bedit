@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "outDir": "dist-out", "sourceMap": false },
-  "include": ["src/controller.ts", "src/discovery.ts", "src/extension.ts", "src/protocol.ts"]
+  "include": ["src/controller.ts", "src/discovery.ts", "src/extension.ts", "src/history.ts", "src/protocol.ts"]
 }

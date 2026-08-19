@@ -1125,6 +1125,84 @@ mod tests {
     }
 
     #[test]
+    fn bounded_history_and_restore_identity_conflicts_fail_closed() {
+        let (root, mut session) = fixture();
+        let path = root.join("bounded.txt");
+        fs::write(&path, b"zero\n").unwrap();
+        hello(&mut session);
+        assert!(
+            call(
+                &mut session,
+                "open",
+                "track_existing",
+                tracked(&path, b"zero\n")
+            )
+            .ok
+        );
+        for number in 1..=105 {
+            let bytes = format!("value-{number}\n");
+            fs::write(&path, &bytes).unwrap();
+            assert!(
+                call(
+                    &mut session,
+                    &format!("save-{number}"),
+                    "successful_save",
+                    saved(&path, &format!("save-{number}"), bytes.as_bytes())
+                )
+                .ok
+            );
+        }
+        let first = call(
+            &mut session,
+            "page-one",
+            "list_history",
+            json!({"path":path,"limit":100,"offset":0}),
+        )
+        .result
+        .unwrap();
+        assert_eq!(first["records"].as_array().unwrap().len(), 100);
+        assert_eq!(first["records"][0]["revision"], 105);
+        assert_eq!(first["next_offset"], 100);
+        let second = call(
+            &mut session,
+            "page-two",
+            "list_history",
+            json!({"path":path,"limit":100,"offset":100}),
+        )
+        .result
+        .unwrap();
+        assert_eq!(second["records"].as_array().unwrap().len(), 5);
+        assert!(second["next_offset"].is_null());
+        assert_eq!(
+            call(
+                &mut session,
+                "too-many",
+                "list_history",
+                json!({"path":path,"limit":101})
+            )
+            .error
+            .unwrap()
+            .code,
+            "invalid_request"
+        );
+
+        let expected = fs::read(&path).unwrap();
+        let restore = json!({"path":path,"revision":1,"restore_id":"immutable","content":{
+            "encoding":"base64","data":base64::engine::general_purpose::STANDARD.encode(&expected)}});
+        assert!(call(&mut session, "restore", "restore", restore).ok);
+        let conflict = json!({"path":path,"revision":2,"restore_id":"immutable","content":{
+            "encoding":"base64","data":base64::engine::general_purpose::STANDARD.encode(&expected)}});
+        assert_eq!(
+            call(&mut session, "conflict", "restore", conflict)
+                .error
+                .unwrap()
+                .code,
+            "restore_conflict"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn negotiation_conflicts_and_new_overwrite_fail_closed() {
         let (root, mut session) = fixture();
         assert_eq!(

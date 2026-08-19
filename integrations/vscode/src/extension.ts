@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { ProtectionController, ProtectionState } from './controller';
 import { StdioIntegration } from './protocol';
 import { discoverExecutable } from './discovery';
+import { HistoryItem, HistoryProvider } from './history';
 
 let integration: StdioIntegration | undefined;
 let controller: ProtectionController | undefined;
@@ -10,6 +11,7 @@ let status: vscode.StatusBarItem;
 let detail = 'not started';
 let executableDetail = 'not resolved';
 let failureReported = false;
+let history: HistoryProvider | undefined;
 
 function ref(document: vscode.TextDocument) {
   return { scheme: document.uri.scheme, path: document.uri.fsPath, key: document };
@@ -28,14 +30,14 @@ function update(state: ProtectionState, nextDetail: string): void {
 
 function saved(document: vscode.TextDocument): void {
   if (document.uri.scheme !== 'file') {
-    void controller?.saved(ref(document), new Uint8Array());
+    void controller?.saved(ref(document), new Uint8Array()).then(() => history?.refresh());
     return;
   }
   try {
     // Capture synchronously at the event boundary. Awaiting workspace.fs or
     // rereading in the agent could observe a later successful save.
     const persistedBytes = readFileSync(document.uri.fsPath);
-    void controller?.saved(ref(document), persistedBytes);
+    void controller?.saved(ref(document), persistedBytes).then(() => history?.refresh());
   } catch (error) {
     const message = `Bedit could not capture saved bytes: ${error instanceof Error ? error.message : String(error)}`;
     update('unavailable', message);
@@ -120,7 +122,7 @@ async function start(): Promise<void> {
   await controller.whenIdle();
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<{ whenIdle(): Promise<void>; statusDetail(): string; diagnostics(): object }> {
+export async function activate(context: vscode.ExtensionContext): Promise<{ whenIdle(): Promise<void>; statusDetail(): string; diagnostics(): object; historyRecords(): Promise<object[]>; openRevision(revision: number): Promise<void>; showDiff(revision: number): Promise<void>; restoreRevision(revision: number): Promise<void> }> {
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
   status.command = 'bedit.showStatus';
   context.subscriptions.push(status);
@@ -128,6 +130,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ when
     `Bedit: ${detail}\nExecutable: ${executableDetail}\nProtocol: ${integration?.protocolVersion ?? 'unavailable'}\nBedit version: ${integration?.beditVersion ?? 'unavailable'}`
   )));
   context.subscriptions.push(vscode.commands.registerCommand('bedit.restartIntegration', start));
+  history = new HistoryProvider(() => integration, start, message => { update('unavailable', message); void vscode.window.showWarningMessage(message); });
+  context.subscriptions.push(vscode.window.registerTreeDataProvider('bedit.history', history));
+  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('bedit-history', history));
+  context.subscriptions.push(vscode.commands.registerCommand('bedit.showHistory', async () => { await history?.refresh(); await vscode.commands.executeCommand('bedit.history.focus'); }));
+  context.subscriptions.push(vscode.commands.registerCommand('bedit.openTimeline', async () => { await history?.refresh(); await vscode.commands.executeCommand('bedit.history.focus'); }));
+  context.subscriptions.push(vscode.commands.registerCommand('bedit.openRevision', (item?: HistoryItem) => history?.open(item)));
+  context.subscriptions.push(vscode.commands.registerCommand('bedit.showDiff', (item?: HistoryItem) => history?.diff(item)));
+  context.subscriptions.push(vscode.commands.registerCommand('bedit.restoreRevision', (item?: HistoryItem) => history?.restore(item)));
+  context.subscriptions.push(vscode.commands.registerCommand('bedit.refreshHistory', () => history?.refresh()));
+  context.subscriptions.push(vscode.commands.registerCommand('bedit.loadMoreHistory', () => history?.loadMore()));
+  context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => { void history?.refresh(); }));
   context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(start));
   context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(opened));
   context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => controller?.changed(ref(event.document))));
@@ -142,6 +155,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ when
   return {
     whenIdle: () => controller?.whenIdle() ?? Promise.resolve(),
     statusDetail: () => detail,
+    historyRecords: async () => { await history?.refresh(); return history?.snapshot() ?? []; },
+    openRevision: async revision => { const item = history?.item(revision); if (!item) throw new Error('revision unavailable'); await history?.open(item); },
+    showDiff: async revision => { const item = history?.item(revision); if (!item) throw new Error('revision unavailable'); await history?.diff(item); },
+    restoreRevision: async revision => { const item = history?.item(revision); if (!item) throw new Error('revision unavailable'); const document = vscode.workspace.textDocuments.find(doc => doc.uri.scheme === 'file' && doc.uri.fsPath === item.path); await history?.restoreConfirmed(item, document); },
     diagnostics: () => ({
       executable: integration?.executablePath ?? executableDetail,
       protocol: integration?.protocolVersion,

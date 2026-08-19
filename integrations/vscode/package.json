@@ -47,8 +47,27 @@
       {
         "command": "bedit.restartIntegration",
         "title": "Bedit: Restart Integration"
-      }
+      },
+      { "command": "bedit.showHistory", "title": "Bedit: Show History" },
+      { "command": "bedit.showDiff", "title": "Bedit: Show Diff" },
+      { "command": "bedit.restoreRevision", "title": "Bedit: Restore Revision" },
+      { "command": "bedit.openTimeline", "title": "Bedit: Open Timeline" },
+      { "command": "bedit.openRevision", "title": "Bedit: Open Historical Revision" },
+      { "command": "bedit.refreshHistory", "title": "Bedit: Refresh History", "icon": "$(refresh)" },
+      { "command": "bedit.loadMoreHistory", "title": "Bedit: Load More History" }
     ],
+    "views": { "explorer": [{ "id": "bedit.history", "name": "Bedit History" }] },
+    "menus": {
+      "view/title": [
+        { "command": "bedit.refreshHistory", "when": "view == bedit.history", "group": "navigation" },
+        { "command": "bedit.loadMoreHistory", "when": "view == bedit.history", "group": "navigation" }
+      ],
+      "view/item/context": [
+        { "command": "bedit.openRevision", "when": "view == bedit.history && viewItem == beditHistoryRevision", "group": "inline" },
+        { "command": "bedit.showDiff", "when": "view == bedit.history && viewItem == beditHistoryRevision", "group": "inline" },
+        { "command": "bedit.restoreRevision", "when": "view == bedit.history && viewItem == beditHistoryRevision" }
+      ]
+    },
     "configuration": {
       "title": "Bedit",
       "properties": {

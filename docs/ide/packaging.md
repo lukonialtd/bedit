@@ -7,7 +7,7 @@ the local history repository untouched. No daemon, service, socket, helper, or
 repository location is installed.
 
 The VSIX is built locally with `npm run package:vsix`. `tests/vscode_package.sh`
-enforces the nine-entry allowlist. `tests/vscode_product_acceptance.sh` installs
+enforces the ten-entry allowlist. `tests/vscode_product_acceptance.sh` installs
 the real Bedit payload under an isolated normal-user home, installs that VSIX
 with the real VS Code CLI, and proves CLI → VS Code → CLI revisions share
 `$HOME/bedit`, followed by restart, upgrade, uninstall, and reinstall.
