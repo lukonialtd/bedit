@@ -32,7 +32,8 @@ Uninstall without deleting history or machine policy:
 ./install_bedit.sh --scope user --uninstall --non-interactive
 ```
 
-Development commands under `bin/` select `target/debug` and are not release
+The release build also produces `bedit-ide`, installed beside the named Bedit
+commands. Development commands under `bin/` select `target/debug` and are not release
 payloads. `target/release` is the source-build installation input. Normal users
 should use a prebuilt release archive and need neither Rust nor Cargo.
 

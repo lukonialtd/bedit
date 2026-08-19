@@ -18,7 +18,8 @@ tar -xzf "$ARCHIVE" -C "$TMP/extract"
 RELEASE="$TMP/extract/$top"
 [ -x "$RELEASE/install_bedit.sh" ] || fail 'installer missing or not executable'
 for name in bedit bed bvi bnvim bnano bpico bemacs bedit-ide; do
-  [ -x "$RELEASE/payload/$name-rust" ] || fail "payload missing $name-rust"
+  payload=$name-rust; [ "$name" != bedit-ide ] || payload=bedit-ide
+  [ -x "$RELEASE/payload/$payload" ] || fail "payload missing $payload"
 done
 
 PREFIX="$TMP/prefix"

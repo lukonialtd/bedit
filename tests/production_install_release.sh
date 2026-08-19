@@ -10,7 +10,8 @@ NAMES='bedit bed bvi bnvim bnano bpico bemacs bedit-ide'
 make_payload() {
   dir=$1; mkdir -p "$dir"
   for name in $NAMES; do
-    cat >"$dir/$name-rust" <<EOF
+    payload_name=$name-rust; [ "$name" != bedit-ide ] || payload_name=bedit-ide
+    cat >"$dir/$payload_name" <<EOF
 #!/bin/sh
 case \${1-} in --trusted-install-helper) exec '$ROOT/target/release/bedit-rust' "\$@";; esac
 case \${1-} in --version|-V) echo 'bedit 0.1.1'; exit 0;; esac
@@ -33,7 +34,7 @@ case '$name' in
   *) echo 'fake bedit';;
 esac
 EOF
-    chmod 755 "$dir/$name-rust"
+    chmod 755 "$dir/$payload_name"
   done
 }
 
@@ -206,7 +207,7 @@ done
 (cd "$DIST" && sha256sum -c SHA256SUMS >/dev/null) || fail 'release checksums invalid'
 mkdir "$TMP/extracted"; tar -xzf "$DIST/bedit-linux-x86_64.tar.gz" -C "$TMP/extracted"
 RELEASE_DIR="$TMP/extracted/bedit-linux-x86_64"
-for path in install_bedit.sh README.txt INSTALL.md LICENSE payload/bedit-rust payload/bedit-ide-rust man/man1/bedit.1; do
+for path in install_bedit.sh README.txt INSTALL.md LICENSE payload/bedit-rust payload/bedit-ide man/man1/bedit.1; do
   [ -e "$RELEASE_DIR/$path" ] || fail "archive missing $path"
 done
 MANPAGE="$RELEASE_DIR/man/man1/bedit.1"

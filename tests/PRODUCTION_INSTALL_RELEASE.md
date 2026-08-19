@@ -1,7 +1,7 @@
 # Production installation and release packaging
 
 `install_bedit.sh` is the single installer for extracted binary releases and
-source builds. It validates all seven Rust binaries before publishing a
+source builds. It validates all eight Rust binaries, including `bedit-ide`, before publishing a
 versioned support payload and switching the `current` symlink. User/named/root
 are unattended defaults; system installs use `/usr/local` and an isolated
 `DESTDIR` seam in tests.

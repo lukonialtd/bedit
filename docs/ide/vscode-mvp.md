@@ -18,6 +18,14 @@ For manual Extension Development Host use, build `bedit-ide`, put
 `target/debug` on `PATH` (or set the machine-scoped `bedit.integrationPath` to
 the absolute binary), open `integrations/vscode` in VS Code, and press F5.
 
+Production packaging uses `npm run package:vsix` and writes
+`dist/bedit-vscode-0.1.1.vsix`. The package contains only the manifest,
+README/license notice, and four compiled production modules. At runtime the
+extension resolves a local executable in this order: validated absolute
+user/global override, `$HOME/.local/bin/bedit-ide`, `/usr/local/bin/bedit-ide`,
+then executable regular files found through absolute local PATH entries.
+Workspace overrides are ignored.
+
 The status bar has four states: protected, pending, unavailable, and
 unsupported. Changed documents show pending; successful changed or no-op saves
 return to protected. Only unavailable protection and untracked save destinations
@@ -50,9 +58,8 @@ following public API behavior:
 
 Unit contract tests additionally cover autosave equivalence, cancelled/failed
 save absence, non-file URIs, untrusted/remote/web hosts, process failure,
-restart, multi-file behavior, deterministic lifecycle barriers, and the rule
+restart, multi-file behavior, discovery/security failures, deterministic lifecycle barriers, and the rule
 that production extension sources never write the Bedit repository. Actual
-timed autosave, macOS Extension Development Host execution, remote hosts, and
 timed autosave, macOS Extension Development Host execution, and remote hosts
 remain unverified at this review point and are not claimed. Deterministic real
 process tests cover kills before publication and after publication before

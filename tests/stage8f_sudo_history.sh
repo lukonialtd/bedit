@@ -55,7 +55,7 @@ DESTDIR="$TMP/spaced" BEDIT_RUST_BIN_DIR="$ROOT/target/debug" \
   "$ROOT/install_bedit.sh" --non-interactive --scope system --prefix '/opt/Bedit Tools' --sudo-history root_only </dev/null >/dev/null
 [ -L "$TMP/spaced/opt/Bedit Tools/bin/bedit" ] || fail 'prefix containing spaces failed'
 
-for name in bedit bed bvi bnvim bnano bpico bemacs; do
+for name in bedit bed bvi bnvim bnano bpico bemacs bedit-ide; do
   [ -L "$TMP/root/usr/local/bin/$name" ] || fail "$name route missing"
 done
 

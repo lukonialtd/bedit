@@ -30,6 +30,7 @@ for name in bedit bed bvi bnvim bnano bpico bemacs; do
   printf '#!/bin/sh\nprintf "new:%s\\n"\n' "$name" > "$TMP/fake/$name-rust"
   chmod 755 "$TMP/fake/$name-rust"
 done
+printf '#!/bin/sh\nprintf "new:bedit-ide\n"\n' > "$TMP/fake/bedit-ide"; chmod 755 "$TMP/fake/bedit-ide"
 printf '#!/bin/sh\nprintf old\\n\n' > "$TMP/prefix/libexec/bedit/bedit-rust"
 chmod 755 "$TMP/prefix/libexec/bedit/bedit-rust"
 printf stale > "$TMP/prefix/libexec/bedit/bedit-perl"

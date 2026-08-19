@@ -16,7 +16,12 @@ sys.dont_write_bytecode = True
 from release_metadata import RELEASE_TARGETS, write_checksums
 
 TARGETS = {row["package_target"]: row["artifact"] for row in RELEASE_TARGETS}
-BINARIES = ("bedit", "bed", "bvi", "bnvim", "bnano", "bpico", "bemacs", "bedit-ide")
+BINARIES = (
+    ("bedit-rust", "bedit-rust"), ("bed-rust", "bed-rust"),
+    ("bvi-rust", "bvi-rust"), ("bnvim-rust", "bnvim-rust"),
+    ("bnano-rust", "bnano-rust"), ("bpico-rust", "bpico-rust"),
+    ("bemacs-rust", "bemacs-rust"), ("bedit-ide", "bedit-ide"),
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -45,8 +50,8 @@ def add_tree(archive: tarfile.TarFile, source: Path, arcname: str) -> None:
 def main() -> int:
     args = parse_args()
     root = Path(__file__).resolve().parent.parent
-    binaries = [args.binary_dir / f"{name}-rust" for name in BINARIES]
-    missing = [str(path) for path in binaries if not path.is_file() or not os.access(path, os.X_OK)]
+    binaries = [(args.binary_dir / source, packaged) for source, packaged in BINARIES]
+    missing = [str(path) for path, _ in binaries if not path.is_file() or not os.access(path, os.X_OK)]
     if missing:
         raise SystemExit("incomplete release payload: " + ", ".join(missing))
     required = [root / "install_bedit.sh", root / "README.txt", root / "INSTALL.md", root / "LICENSE"]
@@ -61,9 +66,9 @@ def main() -> int:
         stage = Path(temporary) / top
         payload = stage / "payload"
         payload.mkdir(parents=True)
-        for binary in binaries:
-            shutil.copy2(binary, payload / binary.name)
-            (payload / binary.name).chmod(0o755)
+        for binary, packaged in binaries:
+            shutil.copy2(binary, payload / packaged)
+            (payload / packaged).chmod(0o755)
         for source in required:
             shutil.copy2(source, stage / source.name)
         (stage / "install_bedit.sh").chmod(0o755)

@@ -17,6 +17,7 @@ for name in bedit bed bvi bnvim bnano bpico bemacs; do
   chmod 755 "$TMP/fake-rust/$name-rust"
   ln -s "../libexec/bedit/old-$name" "$TMP/prefix/bin/$name"
 done
+printf '#!/bin/sh\nexit 0\n' > "$TMP/fake-rust/bedit-ide"; chmod 755 "$TMP/fake-rust/bedit-ide"
 rm "$TMP/fake-rust/bemacs-rust"
 set +e
 BEDIT_CONFIG_DIR="$TMP/etc/bedit" BEDIT_RUST_BIN_DIR="$TMP/fake-rust" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix" >"$TMP/install.out" 2>"$TMP/install.err"

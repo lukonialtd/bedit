@@ -61,7 +61,7 @@ EDITOR MODES
 
 Named mode (the user-install default) installs:
 
-  bedit  bed  bvi  bnvim  bnano  bpico  bemacs
+  bedit  bed  bvi  bnvim  bnano  bpico  bemacs  bedit-ide
 
 They protect ed, Vim, Neovim, Nano, Pico, and Emacs respectively. Transparent
 mode (the system-install default) installs ordinary-name shims for all supported
@@ -127,7 +127,7 @@ still had root filesystem authority. Existing installations should use
 
 UPGRADE AND UNINSTALL
 
-Run the same installer again to upgrade. It validates all seven binaries before
+Run the same installer again to upgrade. It validates all eight binaries before
 atomically switching the shared payload, backs up unrelated command files before
 replacement, and cleans obsolete transparent shims when modes change.
 

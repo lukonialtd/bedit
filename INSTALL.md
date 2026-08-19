@@ -30,6 +30,11 @@ never overwrite `/usr/bin`. It rejects symlinks and unexpected non-directory
 components in the prefix, bin, libexec, man, and configuration topology rather
 than following them during a privileged install.
 
+The same installation includes `bedit-ide`, the local subprocess used by the
+Bedit VS Code extension. Install the packaged VSIX separately. Both CLI editors
+and VS Code publish into the same local repository, normally `$HOME/bedit`.
+Remote workspace history and privileged IDE editing are unsupported.
+
 Transparent sudo interception depends on command resolution, not merely on a
 successful installation. Sudo commonly supplies a configured `secure_path`; its
 `/usr/local/bin` entry must precede `/usr/bin` for the default system shim to

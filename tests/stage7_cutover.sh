@@ -14,6 +14,7 @@ for name in bedit bed bvi bnvim bnano bpico bemacs; do
   output=$(BEDIT_RUST_BIN_DIR="$TMP/fake-rust" "$ROOT/bin/$name" marker)
   [ "$output" = "rust:$name:marker" ] || fail "repo $name did not route to Rust"
 done
+printf '#!/bin/sh\nprintf "ide:%%s\n" "$*"\n' > "$TMP/fake-rust/bedit-ide"; chmod 755 "$TMP/fake-rust/bedit-ide"
 
 BEDIT_CONFIG_DIR="$TMP/etc/bedit" BEDIT_RUST_BIN_DIR="$TMP/fake-rust" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix"
 BEDIT_CONFIG_DIR="$TMP/etc/bedit" BEDIT_RUST_BIN_DIR="$TMP/fake-rust" "$ROOT/install_bedit.sh" --prefix "$TMP/prefix"
@@ -21,6 +22,7 @@ for name in bedit bed bvi bnvim bnano bpico bemacs; do
   expect_link "$TMP/prefix/bin/$name" "../libexec/bedit/current/$name-rust"
   [ "$("$TMP/prefix/bin/$name" marker)" = "rust:$name:marker" ] || fail "installed $name routing"
 done
+expect_link "$TMP/prefix/bin/bedit-ide" "../libexec/bedit/current/bedit-ide"
 
 set +e
 "$ROOT/install_bedit.sh" --prefix "$TMP/prefix" --implementation rust --no-copy >/dev/null 2>&1

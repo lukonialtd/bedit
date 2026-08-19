@@ -122,7 +122,7 @@ fn install(
         let instance = format!("{}-{}-{}", release, std::process::id(), nonce());
         let instance_dir = versions.child_dir_create(&instance, 0o755)?;
         for name in NAMES {
-            copy_payload(source, &instance_dir, &format!("{name}-rust"))?;
+            copy_payload(source, &instance_dir, &payload_name(name))?;
         }
         replace_managed_link(
             &libexec,
@@ -155,7 +155,7 @@ fn install(
         bin.symlink_replace(
             name,
             &stage("link"),
-            Path::new(&format!("../libexec/bedit/current/{name}-rust")),
+            Path::new(&format!("../libexec/bedit/current/{}", payload_name(name))),
         )?;
     }
     install_manpages(man_root_path, &man)?;
@@ -180,7 +180,7 @@ fn install(
 
 fn migrate_legacy_install(bin: &TrustedDir, libexec: &TrustedDir) -> io::Result<()> {
     for name in NAMES {
-        let legacy = format!("{name}-rust");
+        let legacy = payload_name(name);
         match libexec.stat_nofollow(&legacy) {
             Ok(stat)
                 if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
@@ -244,7 +244,7 @@ fn migrate_legacy_install(bin: &TrustedDir, libexec: &TrustedDir) -> io::Result<
 fn validate_payload(source: &TrustedDir) -> io::Result<()> {
     let _ = source_release(source)?;
     for name in NAMES {
-        let file = source.open_source_regular(&format!("{name}-rust"))?;
+        let file = source.open_source_regular(&payload_name(name))?;
         if file.metadata()?.permissions().mode() & 0o111 == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -253,6 +253,14 @@ fn validate_payload(source: &TrustedDir) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn payload_name(name: &str) -> String {
+    if name == "bedit-ide" {
+        name.to_owned()
+    } else {
+        format!("{name}-rust")
+    }
 }
 
 fn uninstall(
