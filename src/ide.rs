@@ -176,7 +176,12 @@ impl Session {
             self.negotiated = true;
             return success(
                 &request.id,
-                json!({"version": VERSION, "server": "bedit-ide", "client": client}),
+                json!({
+                    "version": VERSION,
+                    "server": "bedit-ide",
+                    "bedit_version": env!("CARGO_PKG_VERSION"),
+                    "client": client
+                }),
             );
         }
         if !self.negotiated {

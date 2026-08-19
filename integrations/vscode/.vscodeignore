@@ -1,0 +1,8 @@
+**
+!dist-out/controller.js
+!dist-out/discovery.js
+!dist-out/extension.js
+!dist-out/protocol.js
+!package.json
+!README.md
+!LICENSE.txt

@@ -1,0 +1,4 @@
+Bedit for VS Code is licensed under GPL-3.0-or-later.
+
+The complete corresponding license text is distributed with Bedit and is
+available at https://github.com/lukemcneice/bedit/blob/main/LICENSE.

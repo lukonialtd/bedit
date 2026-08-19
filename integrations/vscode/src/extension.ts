@@ -2,11 +2,14 @@ import * as vscode from 'vscode';
 import { readFileSync } from 'node:fs';
 import { ProtectionController, ProtectionState } from './controller';
 import { StdioIntegration } from './protocol';
+import { discoverExecutable } from './discovery';
 
 let integration: StdioIntegration | undefined;
 let controller: ProtectionController | undefined;
 let status: vscode.StatusBarItem;
 let detail = 'not started';
+let executableDetail = 'not resolved';
+let failureReported = false;
 
 function ref(document: vscode.TextDocument) {
   return { scheme: document.uri.scheme, path: document.uri.fsPath, key: document };
@@ -82,29 +85,48 @@ function opened(document: vscode.TextDocument): void {
 async function start(): Promise<void> {
   integration?.dispose();
   integration = undefined;
-  const host = { trusted: vscode.workspace.isTrusted, remote: !!vscode.env.remoteName, web: vscode.env.uiKind === vscode.UIKind.Web };
-  if (host.trusted && !host.remote && !host.web) {
+  const host = {
+    trusted: vscode.workspace.isTrusted,
+    remote: !!vscode.env.remoteName,
+    web: vscode.env.uiKind === vscode.UIKind.Web,
+    privileged: typeof process.getuid === 'function' && process.getuid() === 0
+  };
+  if (host.trusted && !host.remote && !host.web && !host.privileged) {
     try {
-      const configured = vscode.workspace.getConfiguration('bedit').get<string>('integrationPath', 'bedit-ide');
-      integration = await StdioIntegration.start(configured);
+      const inspected = vscode.workspace.getConfiguration('bedit').inspect<string>('integrationPath');
+      const discovered = discoverExecutable({
+        globalOverride: inspected?.globalValue,
+        workspaceOverride: inspected?.workspaceValue,
+        home: process.env.HOME,
+        path: process.env.PATH
+      });
+      if (!discovered.path) throw new Error(discovered.error ?? 'Local bedit-ide executable was not found.');
+      executableDetail = `${discovered.path} (${discovered.source})`;
+      integration = await StdioIntegration.start(discovered.path);
+      failureReported = false;
     } catch (error) {
+      executableDetail = 'unavailable';
       update('unavailable', error instanceof Error ? error.message : String(error));
     }
   }
   if (controller) controller.replaceIntegration(integration, host);
   else controller = new ProtectionController(integration, host, {
       status: update,
-      failure: message => { void vscode.window.showWarningMessage(message); }
+      failure: message => {
+        if (!failureReported) { failureReported = true; void vscode.window.showWarningMessage(message); }
+      }
     });
   for (const document of vscode.workspace.textDocuments) opened(document);
   await controller.whenIdle();
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<{ whenIdle(): Promise<void>; statusDetail(): string }> {
+export async function activate(context: vscode.ExtensionContext): Promise<{ whenIdle(): Promise<void>; statusDetail(): string; diagnostics(): object }> {
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
   status.command = 'bedit.showStatus';
   context.subscriptions.push(status);
-  context.subscriptions.push(vscode.commands.registerCommand('bedit.showStatus', () => vscode.window.showInformationMessage(`Bedit: ${detail}`)));
+  context.subscriptions.push(vscode.commands.registerCommand('bedit.showStatus', () => vscode.window.showInformationMessage(
+    `Bedit: ${detail}\nExecutable: ${executableDetail}\nProtocol: ${integration?.protocolVersion ?? 'unavailable'}\nBedit version: ${integration?.beditVersion ?? 'unavailable'}`
+  )));
   context.subscriptions.push(vscode.commands.registerCommand('bedit.restartIntegration', start));
   context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(start));
   context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(opened));
@@ -119,7 +141,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ when
   await start();
   return {
     whenIdle: () => controller?.whenIdle() ?? Promise.resolve(),
-    statusDetail: () => detail
+    statusDetail: () => detail,
+    diagnostics: () => ({
+      executable: integration?.executablePath ?? executableDetail,
+      protocol: integration?.protocolVersion,
+      beditVersion: integration?.beditVersion,
+      capabilities: integration?.capabilityState,
+      protection: detail
+    })
   };
 }
 

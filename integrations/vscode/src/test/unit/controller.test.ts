@@ -95,7 +95,7 @@ test('rename, delete, and close are bookkeeping only', async () => {
 });
 
 test('non-file, untrusted, remote, web, and unavailable states fail closed', async () => {
-  for (const host of [{ trusted: false, remote: false, web: false }, { trusted: true, remote: true, web: false }, { trusted: true, remote: false, web: true }]) {
+  for (const host of [{ trusted: false, remote: false, web: false }, { trusted: true, remote: true, web: false }, { trusted: true, remote: false, web: true }, { trusted: true, remote: false, web: false, privileged: true }]) {
     const api = new FakeIntegration(); const sink = new Sink(); const c = new ProtectionController(api, host, sink);
     await c.opened(file('/tmp/a'), Buffer.from('a')); assert.equal(api.calls.length, 0); assert.equal(sink.states[0][0], 'unsupported');
   }

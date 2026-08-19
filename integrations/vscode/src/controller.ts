@@ -2,7 +2,7 @@ import { Integration, ProtocolResult } from './protocol';
 
 export type ProtectionState = 'protected' | 'pending' | 'unavailable' | 'unsupported';
 export interface FileRef { scheme: string; path: string; key: object }
-export interface HostState { trusted: boolean; remote: boolean; web: boolean }
+export interface HostState { trusted: boolean; remote: boolean; web: boolean; privileged?: boolean }
 export interface NoticeSink { status(state: ProtectionState, detail: string): void; failure(message: string): void }
 interface PendingSave { saveId: string; content: Buffer; preimage: Buffer; generation: number }
 
@@ -189,13 +189,14 @@ export class ProtectionController {
   }
 
   private active(): boolean {
-    return this.host.trusted && !this.host.remote && !this.host.web && !!this.integration;
+    return this.host.trusted && !this.host.remote && !this.host.web && !this.host.privileged && !!this.integration;
   }
 
   private publishHostState(): void {
     if (!this.host.trusted) this.sink.status('unsupported', 'workspace is not trusted');
     else if (this.host.remote) this.sink.status('unsupported', 'remote workspace files require a future local/remote bridge');
     else if (this.host.web) this.sink.status('unsupported', 'VS Code Web is unsupported');
+    else if (this.host.privileged) this.sink.status('unsupported', 'privileged/root IDE editing is unsupported');
     else if (!this.integration) this.sink.status('unavailable', 'integration process is unavailable');
     else this.sink.status('protected', 'integration ready');
   }

@@ -28,8 +28,8 @@ export class StdioIntegration implements Integration {
   private pending = new Map<string, { resolve: (value: ProtocolResult) => void; reject: (error: Error) => void }>();
   private dead: Error | undefined;
 
-  private constructor(command: string) {
-    this.child = spawn(command, [], { stdio: ['pipe', 'pipe', 'pipe'], shell: false });
+  private constructor(public readonly executablePath: string) {
+    this.child = spawn(executablePath, [], { stdio: ['pipe', 'pipe', 'pipe'], shell: false });
     this.lines = createInterface({ input: this.child.stdout });
     this.lines.on('line', line => this.receive(line));
     this.child.stderr.resume();
@@ -39,14 +39,21 @@ export class StdioIntegration implements Integration {
 
   static async start(command: string): Promise<StdioIntegration> {
     const integration = new StdioIntegration(command);
-    await integration.request('hello', { versions: [1], client: 'vscode' });
+    const hello = await integration.request('hello', { versions: [1], client: 'vscode' });
     const capabilities = await integration.request('capabilities');
     if (capabilities.remote_files !== false || capabilities.save_as_overwrite !== true || capabilities.prepare_save !== true) {
       integration.dispose();
       throw new Error('Bedit integration returned unsafe IDE-1 capabilities');
     }
+    integration.protocolVersion = Number(hello.version);
+    integration.beditVersion = String(hello.bedit_version ?? 'unknown');
+    integration.capabilityState = capabilities;
     return integration;
   }
+
+  protocolVersion = 0;
+  beditVersion = 'unknown';
+  capabilityState: ProtocolResult = {};
 
   request(method: string, params: ProtocolResult = {}, stableId?: string): Promise<ProtocolResult> {
     if (this.dead) return Promise.reject(this.dead);
