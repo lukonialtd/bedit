@@ -497,3 +497,11 @@ migration. It is intentionally not a verbatim conversation transcript.
     proceed with exactly-once crash recovery, fail-closed Save As coverage,
     real CLI/IDE concurrency, full verification, focused commits, and no
     packaging, `/opt/bedit` changes, push, or work on other IDEs.
+
+74. Fix the remaining IDE transaction recovery defect with TDD and deterministic
+    termination at every reservation, artifact, completion, and acknowledgement
+    stage; bind changed preimages into durable identity, recover ordinary and
+    process-death partial publications exactly once, retain queued saves across
+    restart, preserve all repository/security/platform contracts, run the full
+    verification matrix, commit locally, and stop for review without packaging,
+    pushing, or beginning other IDE integrations.

@@ -4,7 +4,7 @@ export type ProtectionState = 'protected' | 'pending' | 'unavailable' | 'unsuppo
 export interface FileRef { scheme: string; path: string; key: object }
 export interface HostState { trusted: boolean; remote: boolean; web: boolean }
 export interface NoticeSink { status(state: ProtectionState, detail: string): void; failure(message: string): void }
-interface PendingSave { saveId: string; content: Buffer; preimage: Buffer }
+interface PendingSave { saveId: string; content: Buffer; preimage: Buffer; generation: number }
 
 export class ProtectionController {
   private tracked = new Set<string>();
@@ -74,6 +74,7 @@ export class ProtectionController {
   async willSave(file: FileRef, persistedBytes: Uint8Array): Promise<void> {
     if (!this.supports(file)) return;
     const immutableBytes = Buffer.from(persistedBytes);
+    this.prepared.set(file.path, immutableBytes);
     await this.enqueue(file.path, async (generation, integration) => {
       if (!this.tracked.has(file.path)) {
         this.sink.status('unsupported', 'Untracked save destination');
@@ -82,7 +83,7 @@ export class ProtectionController {
       await this.call(generation, integration, 'prepare_save', {
         path: file.path,
         content: { encoding: 'base64', data: immutableBytes.toString('base64') }
-      }, () => { this.prepared.set(file.path, immutableBytes); });
+      }, () => undefined);
     });
   }
 
@@ -95,21 +96,21 @@ export class ProtectionController {
     if (!this.supports(file)) return;
     const immutableBytes = Buffer.from(persistedBytes);
     const saveId = `vscode-save-${process.pid}-${++this.saveSequence}`;
+    const preimage = this.prepared.get(file.path);
+    if (!preimage) {
+      this.sink.status('unsupported', 'Save preimage was not proven');
+      this.sink.failure('Bedit did not publish history because the immediate save preimage was unavailable.');
+      return;
+    }
+    const pending = this.pendingSaves.get(file.path) ?? [];
+    pending.push({ saveId, content: immutableBytes, preimage, generation: this.generation });
+    this.pendingSaves.set(file.path, pending);
     await this.enqueue(file.path, async (generation, integration) => {
       if (!this.tracked.has(file.path)) {
         this.sink.status('unsupported', 'Untracked save destination');
         this.sink.failure('Bedit did not publish history for an untracked save destination.');
         return;
       }
-      const preimage = this.prepared.get(file.path);
-      if (!preimage) {
-        this.sink.status('unsupported', 'Save preimage was not proven');
-        this.sink.failure('Bedit did not publish history because the immediate save preimage was unavailable.');
-        return;
-      }
-      const pending = this.pendingSaves.get(file.path) ?? [];
-      pending.push({ saveId, content: immutableBytes, preimage });
-      this.pendingSaves.set(file.path, pending);
       await this.call(generation, integration, 'successful_save', {
         path: file.path,
         save_id: saveId,
@@ -124,7 +125,7 @@ export class ProtectionController {
   }
 
   private async replayPending(path: string, generation: number, integration: Integration): Promise<void> {
-    for (const pending of [...(this.pendingSaves.get(path) ?? [])]) {
+    for (const pending of [...(this.pendingSaves.get(path) ?? [])].filter(save => save.generation < generation)) {
       await this.call(generation, integration, 'prepare_save', {
         path,
         content: { encoding: 'base64', data: pending.preimage.toString('base64') }

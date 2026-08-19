@@ -173,3 +173,19 @@ test('restart detaches pending old-agent work before retracking', async () => {
   assert.deepEqual(newApi.calls.map(call => call.method), ['track_existing', 'prepare_save', 'successful_save']);
   assert.equal(sink.failures.length, 0);
 });
+
+test('restart retains a successful save queued behind pending publication', async () => {
+  const oldApi = new ControlledIntegration(); const c = new ProtectionController(oldApi, local, new Sink()); const target = file('/tmp/a');
+  await c.opened(target, Buffer.from('zero')); await c.willSave(target, Buffer.from('zero'));
+  const blocked = oldApi.block('successful_save', '/tmp/a');
+  const first = c.saved(target, Buffer.from('one'));
+  await waitForCalls(oldApi, 3);
+  const secondPrepare = c.willSave(target, Buffer.from('one'));
+  const second = c.saved(target, Buffer.from('two'));
+  const newApi = new FakeIntegration(); c.replaceIntegration(newApi);
+  const reopened = c.opened(target, Buffer.from('two'));
+  blocked.resolve({ created: true, revision: 1 });
+  await Promise.all([first, secondPrepare, second, reopened]); await c.whenIdle();
+  const replayed = newApi.calls.filter(call => call.method === 'successful_save');
+  assert.deepEqual(replayed.map(call => Buffer.from(((call.params.content as ProtocolResult).data) as string, 'base64').toString()), ['one', 'two']);
+});
