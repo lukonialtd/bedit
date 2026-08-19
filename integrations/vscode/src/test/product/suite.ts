@@ -30,6 +30,13 @@ export async function run(): Promise<void> {
   for (const [revision,text] of [[1,'cli-one'],[2,'cli-one\nvscode-two'],[3,'cli-three']] as const) {
     const result=spawnSync(bedit,['-gbd',path,String(revision)],{env:{...process.env,HOME:home,PATH:'/usr/bin:/bin'},encoding:'utf8'}); assert.equal(result.status,0,result.stderr); assert.match(result.stdout,new RegExp(text.replace('\n','[\\s\\S]*')));
   }
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+  const rapid=await vscode.workspace.openTextDocument(vscode.Uri.file(path)); await vscode.window.showTextDocument(rapid); await api.whenIdle();
+  for (const value of ['rapid-one','rapid-two','rapid-three']) {
+    const change=new vscode.WorkspaceEdit(); change.insert(rapid.uri,rapid.lineAt(rapid.lineCount-1).range.end,`${value}\n`);
+    assert.equal(await vscode.workspace.applyEdit(change),true); assert.equal(await rapid.save(),true); await api.whenIdle();
+  }
+  assert.deepEqual(editors(home),['vi','vscode','vi','vscode','vscode','vscode']);
   await vscode.commands.executeCommand('bedit.restartIntegration'); await api.whenIdle();
   assert.match(String(api.diagnostics().protection),/shared\.txt|integration ready|revision/);
 }
