@@ -9,7 +9,7 @@ interface PendingSave { saveId: string; content: Buffer; preimage: Buffer; gener
 export class ProtectionController {
   private tracked = new Set<string>();
   private pendingNew = new Set<string>();
-  private prepared = new Map<string, Buffer>();
+  private prepared = new Map<string, Buffer[]>();
   private pendingSaves = new Map<string, PendingSave[]>();
   private saveSequence = 0;
   private generation = 0;
@@ -25,7 +25,6 @@ export class ProtectionController {
     this.host = host;
     this.tracked.clear();
     this.pendingNew.clear();
-    this.prepared.clear();
     this.queues.clear();
     this.publishHostState();
   }
@@ -74,7 +73,9 @@ export class ProtectionController {
   async willSave(file: FileRef, persistedBytes: Uint8Array): Promise<void> {
     if (!this.supports(file)) return;
     const immutableBytes = Buffer.from(persistedBytes);
-    this.prepared.set(file.path, immutableBytes);
+    const prepared = this.prepared.get(file.path) ?? [];
+    prepared.push(immutableBytes);
+    this.prepared.set(file.path, prepared);
     await this.enqueue(file.path, async (generation, integration) => {
       if (!this.tracked.has(file.path)) {
         this.sink.status('unsupported', 'Untracked save destination');
@@ -88,7 +89,9 @@ export class ProtectionController {
   }
 
   cancelPrepared(path: string): void {
-    this.prepared.delete(path);
+    const prepared = this.prepared.get(path) ?? [];
+    prepared.pop();
+    if (prepared.length === 0) this.prepared.delete(path);
     this.sink.status('unsupported', 'Save destination changed after preimage capture');
   }
 
@@ -96,7 +99,9 @@ export class ProtectionController {
     if (!this.supports(file)) return;
     const immutableBytes = Buffer.from(persistedBytes);
     const saveId = `vscode-save-${process.pid}-${++this.saveSequence}`;
-    const preimage = this.prepared.get(file.path);
+    const prepared = this.prepared.get(file.path) ?? [];
+    const preimage = prepared.shift();
+    if (prepared.length === 0) this.prepared.delete(file.path);
     if (!preimage) {
       this.sink.status('unsupported', 'Save preimage was not proven');
       this.sink.failure('Bedit did not publish history because the immediate save preimage was unavailable.');
@@ -116,7 +121,6 @@ export class ProtectionController {
         save_id: saveId,
         content: { encoding: 'base64', data: immutableBytes.toString('base64') }
       }, result => {
-        this.prepared.delete(file.path);
         this.removePending(file.path, saveId);
         this.pendingNew.delete(file.path);
         this.sink.status('protected', result.created ? `revision ${String(result.revision)}` : 'no changes');

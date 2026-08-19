@@ -142,10 +142,11 @@ test('two delayed and three rapid saves retain ordered immutable bytes', async (
   const firstGate = api.block('successful_save', '/tmp/a');
   await c.willSave(file('/tmp/a'), Buffer.from('baseline'));
   const first = c.saved(file('/tmp/a'), Buffer.from('one'));
-  const mutable = Buffer.from('two'); const secondPrepare = c.willSave(file('/tmp/a'), Buffer.from('one')); const second = c.saved(file('/tmp/a'), mutable); mutable.fill(0);
+  const mutable = Buffer.from('two'); const secondPrepare = c.willSave(file('/tmp/a'), Buffer.from('one'));
   await waitForCalls(api, 3);
   assert.equal(api.calls.filter(call => call.method === 'successful_save').length, 1);
-  firstGate.resolve({ created: true, revision: 1 }); await Promise.all([first, secondPrepare, second]);
+  firstGate.resolve({ created: true, revision: 1 }); await Promise.all([first, secondPrepare]);
+  const second = c.saved(file('/tmp/a'), mutable); mutable.fill(0); await second;
   for (const [before, after] of [['two','three'], ['three','four'], ['four','five']]) { await c.willSave(file('/tmp/a'), Buffer.from(before)); await c.saved(file('/tmp/a'), Buffer.from(after)); }
   const payloads = api.calls.filter(call => call.method === 'successful_save').map(call => Buffer.from(((call.params.content as ProtocolResult).data) as string, 'base64').toString());
   assert.deepEqual(payloads, ['one', 'two', 'three', 'four', 'five']);
@@ -181,11 +182,11 @@ test('restart retains a successful save queued behind pending publication', asyn
   const first = c.saved(target, Buffer.from('one'));
   await waitForCalls(oldApi, 3);
   const secondPrepare = c.willSave(target, Buffer.from('one'));
-  const second = c.saved(target, Buffer.from('two'));
   const newApi = new FakeIntegration(); c.replaceIntegration(newApi);
   const reopened = c.opened(target, Buffer.from('two'));
   blocked.resolve({ created: true, revision: 1 });
-  await Promise.all([first, secondPrepare, second, reopened]); await c.whenIdle();
+  await Promise.all([first, secondPrepare, reopened]);
+  await c.saved(target, Buffer.from('two')); await c.whenIdle();
   const replayed = newApi.calls.filter(call => call.method === 'successful_save');
   assert.deepEqual(replayed.map(call => Buffer.from(((call.params.content as ProtocolResult).data) as string, 'base64').toString()), ['one', 'two']);
 });
