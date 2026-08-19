@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 from release_metadata import RELEASE_TARGETS, write_checksums
 
 TARGETS = {row["package_target"]: row["artifact"] for row in RELEASE_TARGETS}
-BINARIES = ("bedit", "bed", "bvi", "bnvim", "bnano", "bpico", "bemacs")
+BINARIES = ("bedit", "bed", "bvi", "bnvim", "bnano", "bpico", "bemacs", "bedit-ide")
 
 
 def parse_args() -> argparse.Namespace:

@@ -513,3 +513,11 @@ migration. It is intentionally not a verbatim conversation transcript.
     document permanent identity growth without unsafe cleanup, explain why
     normal-user IDE publication omits the actor-sidecar crash stage, rerun all
     gates, commit locally, and do not package, push, or start other IDEs.
+
+76. Implement IDE-2 product integration from the accepted IDE branch: install
+    `bedit-ide` through existing atomic payloads, securely discover only local
+    user-controlled executables, package and inspect a production VSIX, prove a
+    clean Linux install with shared CLI/VS Code history and failure UX, prepare
+    but do not claim native macOS ARM64/Intel acceptance, preserve all IDE-1 and
+    repository/security contracts, use small TDD commits, do not touch
+    `/opt/bedit`, package releases, push, or begin JetBrains/Xcode work.

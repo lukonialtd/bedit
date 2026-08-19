@@ -17,7 +17,7 @@ mkdir "$TMP/extract" "$TMP/home" "$TMP/store" "$TMP/work"
 tar -xzf "$ARCHIVE" -C "$TMP/extract"
 RELEASE="$TMP/extract/$top"
 [ -x "$RELEASE/install_bedit.sh" ] || fail 'installer missing or not executable'
-for name in bedit bed bvi bnvim bnano bpico bemacs; do
+for name in bedit bed bvi bnvim bnano bpico bemacs bedit-ide; do
   [ -x "$RELEASE/payload/$name-rust" ] || fail "payload missing $name-rust"
 done
 
@@ -26,7 +26,7 @@ HOME="$TMP/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
   "$RELEASE/install_bedit.sh" --non-interactive --scope user --prefix "$PREFIX" >/dev/null
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
 [ "$("$PREFIX/bin/bedit" --version)" = "bedit $version" ] || fail 'installed version mismatch'
-for name in bedit bed bvi bnvim bnano bpico bemacs; do [ -x "$PREFIX/bin/$name" ] || fail "named command missing: $name"; done
+for name in bedit bed bvi bnvim bnano bpico bemacs bedit-ide; do [ -x "$PREFIX/bin/$name" ] || fail "named command missing: $name"; done
 
 # Exercise the real TUI in a bounded PTY using only Python's standard library.
 TUI="$PREFIX/bin/bedit" HOME_DIR="$TMP/home" STORE="$TMP/store" python3 - <<'PY'
@@ -77,7 +77,7 @@ fi
 
 HOME="$TMP/home" "$RELEASE/install_bedit.sh" --non-interactive --scope user \
   --prefix "$PREFIX" --uninstall >/dev/null
-for name in bedit bed bvi bnvim bnano bpico bemacs; do
+for name in bedit bed bvi bnvim bnano bpico bemacs bedit-ide; do
   [ ! -e "$PREFIX/bin/$name" ] || fail "uninstall left named command: $name"
 done
 [ ! -e "$PREFIX/libexec/bedit" ] || fail 'uninstall left support payload'

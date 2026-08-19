@@ -23,7 +23,7 @@ Usage: ./install_bedit.sh [OPTIONS]
   --mode named|transparent  Named commands only, or named plus editor shims
   --sudo-history root_and_user|root_only
                             Machine sudo-history policy (default: root_and_user)
-  --from-build PATH         Directory containing all seven *-rust binaries
+  --from-build PATH         Directory containing all eight *-rust binaries
   --non-interactive         Use deterministic defaults and never prompt
   --path-update yes|no      Explicitly allow/decline shell PATH modification
   --uninstall               Remove only files installed by Bedit

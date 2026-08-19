@@ -20,7 +20,7 @@ printf 'unrelated\n' >"$PREFIX/unrelated.txt"
 tar -xzf "$ARCHIVE" -C "$TMP/extract"
 RELEASE="$TMP/extract/$top"
 [ -x "$RELEASE/install_bedit.sh" ] || fail 'installer missing'
-for name in bedit bed bvi bnvim bnano bpico bemacs; do
+for name in bedit bed bvi bnvim bnano bpico bemacs bedit-ide; do
   binary="$RELEASE/payload/$name-rust"
   [ -x "$binary" ] || fail "payload missing $name-rust"
   file "$binary" | grep -F 'Mach-O 64-bit' >/dev/null || fail "$name-rust is not Mach-O"

@@ -5,7 +5,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bedit-production-install.XXXXXX")
 trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT HUP INT TERM
 fail() { echo "[production-install][FAIL] $*" >&2; exit 1; }
-NAMES='bedit bed bvi bnvim bnano bpico bemacs'
+NAMES='bedit bed bvi bnvim bnano bpico bemacs bedit-ide'
 
 make_payload() {
   dir=$1; mkdir -p "$dir"
@@ -206,7 +206,7 @@ done
 (cd "$DIST" && sha256sum -c SHA256SUMS >/dev/null) || fail 'release checksums invalid'
 mkdir "$TMP/extracted"; tar -xzf "$DIST/bedit-linux-x86_64.tar.gz" -C "$TMP/extracted"
 RELEASE_DIR="$TMP/extracted/bedit-linux-x86_64"
-for path in install_bedit.sh README.txt INSTALL.md LICENSE payload/bedit-rust man/man1/bedit.1; do
+for path in install_bedit.sh README.txt INSTALL.md LICENSE payload/bedit-rust payload/bedit-ide-rust man/man1/bedit.1; do
   [ -e "$RELEASE_DIR/$path" ] || fail "archive missing $path"
 done
 MANPAGE="$RELEASE_DIR/man/man1/bedit.1"

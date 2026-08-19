@@ -5,7 +5,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const NAMES: &[&str] = &["bedit", "bed", "bvi", "bnvim", "bnano", "bpico", "bemacs"];
+const NAMES: &[&str] = &[
+    "bedit",
+    "bed",
+    "bvi",
+    "bnvim",
+    "bnano",
+    "bpico",
+    "bemacs",
+    "bedit-ide",
+];
 const LEGACY_EDITORS: &[&str] = &["vi", "nvim", "nano", "pico", "emacs", "ed"];
 
 pub fn main(args: &[String]) -> io::Result<()> {
