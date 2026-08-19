@@ -701,7 +701,7 @@ mod tests {
         let source = base.join("payload");
         std::fs::create_dir_all(&source).unwrap();
         for name in NAMES {
-            let path = source.join(format!("{name}-rust"));
+            let path = source.join(payload_name(name));
             std::fs::write(&path, b"#!/bin/sh\n# bedit payload\n").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
