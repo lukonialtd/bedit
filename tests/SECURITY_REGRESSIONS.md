@@ -19,3 +19,16 @@ symlinks. The unit-test checkpoints exist only under `cfg(test)`. The sudo
 matrix's active-publication and deterministic-staging hooks exist only in debug
 builds and additionally require `BEDIT_TESTING=1`; the release gate proves all
 hook names absent from optimized binaries.
+# Durable IDE restore journal trust boundary
+
+The IDE restore journal is local repository metadata. Bedit opens the repository
+through the trusted descriptor-relative filesystem and rejects malformed,
+oversized, non-canonical, unknown-field, stale, and semantically inconsistent
+records. Recovery cross-checks selected, drift, and restore revisions against
+authoritative access records and rendered content, and cleanup derives exact
+artifact names from the validated operation identity.
+
+This validation is structural and semantic, not cryptographic authentication of
+the user's repository. Bedit does not claim resistance to an attacker who can
+arbitrarily rewrite all mutually consistent journal and repository artifacts
+under the user's own repository permissions.

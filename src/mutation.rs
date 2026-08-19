@@ -48,6 +48,7 @@ enum RestoreState {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct RestoreOperation {
     version: u8,
     binding: String,
@@ -55,7 +56,6 @@ struct RestoreOperation {
     target_revision: u64,
     original: Vec<u8>,
     target: Vec<u8>,
-    represented: Vec<u8>,
     drift_revision: Option<u64>,
     restore_revision: Option<u64>,
     state: RestoreState,
@@ -71,6 +71,7 @@ enum IdePublicationState {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct IdePublication {
     version: u8,
     fingerprint: String,
@@ -582,11 +583,19 @@ pub fn restore_ide_revision(
         let _lock = repository.lock()?;
         match repository.ide_restores.read_file(&identity) {
             Ok(bytes) => {
-                let existing: RestoreOperation = serde_json::from_slice(&bytes)
-                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                if existing.version != 1 || existing.binding != binding {
+                let existing = parse_restore_operation(&bytes)?;
+                if existing.version != 2 || existing.binding != binding {
                     return Ok(DurableRestoreResult::Conflict);
                 }
+                validate_restore_operation(
+                    store,
+                    revision,
+                    client,
+                    operation_id,
+                    expected_live,
+                    &target,
+                    &existing,
+                )?;
                 existing
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -594,15 +603,13 @@ pub fn restore_ide_revision(
                 if live != expected_live {
                     return Ok(DurableRestoreResult::Conflict);
                 }
-                let represented = latest_rendered(store, path)?;
                 let operation = RestoreOperation {
-                    version: 1,
+                    version: 2,
                     binding,
                     path: path.clone(),
                     target_revision: revision.number,
                     original: live,
                     target,
-                    represented,
                     drift_revision: None,
                     restore_revision: None,
                     state: RestoreState::Reserved,
@@ -623,7 +630,8 @@ pub fn restore_ide_revision(
 
     if operation.state == RestoreState::Reserved {
         restore_checkpoint("before-live-drift-publication")?;
-        if operation.represented != operation.original {
+        let represented = latest_rendered(store, path)?;
+        if represented != operation.original {
             let durable_identity = format!("{client}\0restore\0{operation_id}\0drift");
             let fingerprint = format!("drift\0{}", operation.binding);
             match create_ide_revision(
@@ -632,7 +640,7 @@ pub fn restore_ide_revision(
                 "sync",
                 &durable_identity,
                 &fingerprint,
-                &operation.represented,
+                &represented,
                 &operation.original,
             )? {
                 IdeRevisionResult::Created(created) | IdeRevisionResult::Replayed(created) => {
@@ -695,6 +703,11 @@ pub fn restore_ide_revision(
         operation.state = RestoreState::Committed;
         write_restore_operation(store, &identity, &operation)?;
     }
+    if operation.state == RestoreState::Committed
+        && (fs::read(path)? != operation.target || operation.restore_revision.is_none())
+    {
+        return Ok(DurableRestoreResult::Conflict);
+    }
     restore_checkpoint("after-restore-committed")?;
     Ok(DurableRestoreResult::Completed {
         revision: operation
@@ -702,6 +715,170 @@ pub fn restore_ide_revision(
             .expect("committed restore revision"),
         recovered,
     })
+}
+
+const MAX_RESTORE_JOURNAL_BYTES: usize = 256 * 1024 * 1024;
+const MAX_RESTORE_CONTENT_BYTES: usize = 128 * 1024 * 1024;
+const MAX_RESTORE_BINDING_BYTES: usize = 192 * 1024 * 1024;
+const MAX_RESTORE_PATH_BYTES: usize = 4096;
+
+fn parse_restore_operation(bytes: &[u8]) -> io::Result<RestoreOperation> {
+    if bytes.len() > MAX_RESTORE_JOURNAL_BYTES {
+        return Err(invalid_restore("restore journal record is oversized"));
+    }
+    let operation: RestoreOperation = serde_json::from_slice(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if operation.version != 2
+        || operation.binding.is_empty()
+        || operation.binding.len() > MAX_RESTORE_BINDING_BYTES
+        || operation.original.len() > MAX_RESTORE_CONTENT_BYTES
+        || operation.target.len() > MAX_RESTORE_CONTENT_BYTES
+        || operation.target_revision == 0
+        || !valid_restore_path(&operation.path)
+    {
+        return Err(invalid_restore("invalid restore journal record"));
+    }
+    Ok(operation)
+}
+
+fn valid_restore_path(path: &Path) -> bool {
+    use std::path::Component;
+    path.is_absolute()
+        && path.as_os_str().as_encoded_bytes().len() <= MAX_RESTORE_PATH_BYTES
+        && path
+            .components()
+            .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+}
+
+fn invalid_restore(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn validate_restore_operation(
+    store: &Store,
+    selected: &Revision,
+    client: &str,
+    operation_id: &str,
+    expected_live: &[u8],
+    target: &[u8],
+    operation: &RestoreOperation,
+) -> io::Result<()> {
+    if operation.path != selected.access.path
+        || operation.target_revision != selected.number
+        || operation.original != expected_live
+        || operation.target != target
+    {
+        return Err(invalid_restore(
+            "restore journal immutable data conflicts with the request or target revision",
+        ));
+    }
+    validate_restore_revision(store, selected.number, &operation.path, None, Some(target))?;
+
+    match operation.state {
+        RestoreState::Reserved => {
+            if operation.drift_revision.is_some() || operation.restore_revision.is_some() {
+                return Err(invalid_restore(
+                    "reserved restore has published revision references",
+                ));
+            }
+        }
+        RestoreState::DriftPublished | RestoreState::LiveReplaced => {
+            if operation.restore_revision.is_some() {
+                return Err(invalid_restore("restore journal state is inconsistent"));
+            }
+        }
+        RestoreState::RestorePublished | RestoreState::Committed => {
+            if operation.restore_revision.is_none() {
+                return Err(invalid_restore("restore journal state is inconsistent"));
+            }
+        }
+    }
+
+    if let Some(number) = operation.drift_revision {
+        validate_restore_revision(
+            store,
+            number,
+            &operation.path,
+            Some("sync"),
+            Some(&operation.original),
+        )?;
+        validate_restore_publication(
+            store,
+            &format!("{client}\0restore\0{operation_id}\0drift"),
+            number,
+            &operation.path,
+            "sync",
+        )?;
+    }
+    if let Some(number) = operation.restore_revision {
+        validate_restore_revision(
+            store,
+            number,
+            &operation.path,
+            Some(&format!("{client}-restore")),
+            Some(&operation.target),
+        )?;
+        validate_restore_publication(
+            store,
+            &format!("{client}\0restore\0{operation_id}\0restore"),
+            number,
+            &operation.path,
+            &format!("{client}-restore"),
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_restore_publication(
+    store: &Store,
+    durable_identity: &str,
+    number: u64,
+    path: &Path,
+    editor: &str,
+) -> io::Result<()> {
+    let repository = Repository::open(store.config())?;
+    let identity = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(durable_identity);
+    let bytes = repository
+        .ide_publications
+        .read_file(&identity)
+        .map_err(|_| invalid_restore("restore publication identity is missing"))?;
+    let publication = parse_ide_publication(&bytes)?;
+    if !publication.created
+        || publication.number != number
+        || publication.path != path
+        || publication.editor != editor
+    {
+        return Err(invalid_restore(
+            "restore publication identity conflicts with the journal",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_restore_revision(
+    store: &Store,
+    number: u64,
+    path: &Path,
+    editor: Option<&str>,
+    rendered: Option<&[u8]>,
+) -> io::Result<()> {
+    let revision = store
+        .revisions()?
+        .into_iter()
+        .find(|candidate| candidate.number == number && candidate.access.path == path)
+        .ok_or_else(|| invalid_restore("restore journal references a missing revision"))?;
+    if editor.is_some_and(|expected| revision.access.editor != expected)
+        || rendered.is_some_and(|expected| {
+            store
+                .render(&revision)
+                .map_or(true, |actual| actual != expected)
+        })
+    {
+        return Err(invalid_restore(
+            "restore journal revision metadata or content is inconsistent",
+        ));
+    }
+    Ok(())
 }
 
 fn latest_rendered(store: &Store, path: &Path) -> io::Result<Vec<u8>> {
@@ -1942,6 +2119,182 @@ mod tests {
         );
         assert_eq!(fs::read_dir(base.join("victim")).unwrap().count(), 1);
         fs::remove_dir_all(base).unwrap();
+    }
+
+    fn assert_corrupt_restore_fails_closed(case: &str) {
+        let base = std::env::temp_dir().join(format!(
+            "bedit-restore-corrupt-{case}-{}-{}",
+            std::process::id(),
+            nonce()
+        ));
+        fs::create_dir_all(base.join("work")).unwrap();
+        let path = base.join("work/file.txt");
+        fs::write(&path, b"one\n").unwrap();
+        let config = Config::load(base.join("repo"), &base.join("missing"), &base).unwrap();
+        let store = Store::new(config);
+        create_revision(&store, &path, "vi", b"zero\n", b"one\n").unwrap();
+        let selected = store.revisions().unwrap().pop().unwrap();
+        fs::write(&path, b"outside\n").unwrap();
+        let binding = serde_json::to_string(&serde_json::json!({
+            "client": "vscode",
+            "path": path,
+            "revision": selected.number,
+            "expected": base64::engine::general_purpose::STANDARD.encode(b"outside\n"),
+        }))
+        .unwrap();
+        let identity = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("vscode\0op");
+        let operation = RestoreOperation {
+            version: 2,
+            binding,
+            path: path.clone(),
+            target_revision: selected.number,
+            original: b"outside\n".to_vec(),
+            target: b"one\n".to_vec(),
+            drift_revision: None,
+            restore_revision: None,
+            state: RestoreState::Reserved,
+        };
+        let journal = base.join("repo/ide-restores").join(&identity);
+        fs::write(&journal, serde_json::to_vec(&operation).unwrap()).unwrap();
+        let unrelated = base.join("repo/backups/unrelated");
+        fs::write(&unrelated, b"sentinel\n").unwrap();
+
+        let mut value = serde_json::to_value(&operation).unwrap();
+        let object = value.as_object_mut().unwrap();
+        let raw = match case {
+            "truncated" => Some(b"{\"version\":2".to_vec()),
+            "duplicate" => Some(
+                serde_json::to_vec(&operation)
+                    .unwrap()
+                    .into_iter()
+                    .take_while(|byte| *byte != b'}')
+                    .chain(b",\"version\":2}".iter().copied())
+                    .collect(),
+            ),
+            "invalid-version" => {
+                object.insert("version".into(), 99.into());
+                None
+            }
+            "illegal-state" => {
+                object.insert("state".into(), "teleported".into());
+                None
+            }
+            "advanced-state" => {
+                object.insert("state".into(), "restore_published".into());
+                None
+            }
+            "rewound-state" => {
+                object.insert("restore_revision".into(), selected.number.into());
+                None
+            }
+            "missing-target-revision" => {
+                object.insert("target_revision".into(), 999.into());
+                None
+            }
+            "wrong-file-path" => {
+                object.insert(
+                    "path".into(),
+                    serde_json::to_value(base.join("work/other.txt")).unwrap(),
+                );
+                None
+            }
+            "missing-drift" => {
+                object.insert("state".into(), "drift_published".into());
+                object.insert("drift_revision".into(), 999.into());
+                None
+            }
+            "wrong-drift" => {
+                object.insert("state".into(), "drift_published".into());
+                object.insert("drift_revision".into(), selected.number.into());
+                None
+            }
+            "missing-restore" => {
+                object.insert("state".into(), "restore_published".into());
+                object.insert("restore_revision".into(), 999.into());
+                None
+            }
+            "wrong-restore" => {
+                object.insert("state".into(), "restore_published".into());
+                object.insert("restore_revision".into(), selected.number.into());
+                None
+            }
+            "original-content" => {
+                object.insert("original".into(), serde_json::json!([1, 2, 3]));
+                None
+            }
+            "target-content" => {
+                object.insert("target".into(), serde_json::json!([1, 2, 3]));
+                None
+            }
+            "malformed-path" => {
+                object.insert("path".into(), "/tmp/../victim".into());
+                None
+            }
+            "oversized-path" => {
+                object.insert("path".into(), format!("/{}", "x".repeat(4097)).into());
+                None
+            }
+            "unknown-field" => {
+                object.insert("artifact_name".into(), "unrelated".into());
+                None
+            }
+            "removed-derived-field" => {
+                object.insert("represented".into(), serde_json::json!([1, 2, 3]));
+                None
+            }
+            "binding" => {
+                object.insert("binding".into(), "different".into());
+                None
+            }
+            _ => unreachable!(),
+        };
+        fs::write(
+            &journal,
+            raw.unwrap_or_else(|| serde_json::to_vec(&value).unwrap()),
+        )
+        .unwrap();
+
+        let before_count = store.revisions().unwrap().len();
+        let result = restore_ide_revision(&store, &selected, "vscode", "op", b"outside\n");
+        assert!(
+            result.is_err() || matches!(result.unwrap(), DurableRestoreResult::Conflict),
+            "case {case} did not fail closed"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"outside\n", "case {case}");
+        assert_eq!(
+            store.revisions().unwrap().len(),
+            before_count,
+            "case {case}"
+        );
+        assert_eq!(fs::read(&unrelated).unwrap(), b"sentinel\n", "case {case}");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn malformed_and_inconsistent_restore_journals_fail_closed() {
+        for case in [
+            "truncated",
+            "duplicate",
+            "invalid-version",
+            "illegal-state",
+            "advanced-state",
+            "rewound-state",
+            "missing-target-revision",
+            "wrong-file-path",
+            "missing-drift",
+            "wrong-drift",
+            "missing-restore",
+            "wrong-restore",
+            "original-content",
+            "target-content",
+            "malformed-path",
+            "oversized-path",
+            "unknown-field",
+            "removed-derived-field",
+            "binding",
+        ] {
+            assert_corrupt_restore_fails_closed(case);
+        }
     }
 
     #[cfg(target_os = "macos")]
