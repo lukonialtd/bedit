@@ -31,7 +31,16 @@ pub enum IdeNoopResult {
     Conflict,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum IdePublicationState {
+    #[default]
+    Reserved,
+    Publishing,
+    Committed,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 struct IdePublication {
     version: u8,
     fingerprint: String,
@@ -42,6 +51,10 @@ struct IdePublication {
     path: PathBuf,
     editor: String,
     has_diff: bool,
+    #[serde(default)]
+    has_actor: bool,
+    #[serde(default)]
+    state: IdePublicationState,
 }
 
 struct RevisionPayload<'a> {
@@ -161,15 +174,19 @@ pub fn create_ide_revision(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let (publication, replayed) = if let Some(publication) = existing {
+    let (mut publication, replayed) = if let Some(publication) = existing {
         if publication.fingerprint != fingerprint
             || publication.key != key
             || publication.leaf != leaf
+            || publication.path != path
+            || publication.editor != editor
+            || !publication.created
         {
             return Ok(IdeRevisionResult::Conflict);
         }
         (publication, true)
     } else {
+        ide_stage_checkpoint("before-reservation")?;
         let publication = IdePublication {
             version: 1,
             fingerprint: fingerprint.to_owned(),
@@ -180,6 +197,8 @@ pub fn create_ide_revision(
             path: path.to_owned(),
             editor: editor.to_owned(),
             has_diff: prepared.payload.diff.is_some(),
+            has_actor: repository.actor != repository.history_owner,
+            state: IdePublicationState::Reserved,
         };
         repository.ide_publications.write_noreplace(
             &identity_name,
@@ -187,13 +206,28 @@ pub fn create_ide_revision(
             &serde_json::to_vec(&publication).map_err(io::Error::other)?,
             0o600,
         )?;
+        ide_stage_checkpoint("after-reservation")?;
         (publication, false)
     };
     if !repository.revision_complete(&publication)? {
         ide_before_publication_checkpoint()?;
         repository.remove_partial_revision(&publication)?;
-        repository.publish(publication.number, &prepared)?;
+        publication.state = IdePublicationState::Publishing;
+        repository.write_ide_publication(&identity_name, &publication)?;
+        ide_stage_checkpoint("after-publishing")?;
+        repository.publish(publication.number, &prepared, true)?;
+        if !repository.revision_complete(&publication)? {
+            return Err(io::Error::other(
+                "IDE revision publication did not produce a complete revision",
+            ));
+        }
     }
+    ide_stage_checkpoint("after-revision")?;
+    if publication.state != IdePublicationState::Committed {
+        publication.state = IdePublicationState::Committed;
+        repository.write_ide_publication(&identity_name, &publication)?;
+    }
+    ide_stage_checkpoint("after-committed")?;
     let created = CreatedRevision {
         number: publication.number,
         backup_only_fallback: fallback,
@@ -204,6 +238,30 @@ pub fn create_ide_revision(
     } else {
         IdeRevisionResult::Created(created)
     })
+}
+
+fn ide_stage_checkpoint(stage: &str) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BEDIT_TESTING").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        if std::env::var("BEDIT_TEST_IDE_FAIL_STAGE").as_deref() == Ok(stage) {
+            return Err(io::Error::other(format!(
+                "injected IDE publication failure at {stage}"
+            )));
+        }
+        if std::env::var("BEDIT_TEST_IDE_STAGE").as_deref() == Ok(stage) {
+            if let (Some(marker), Some(release)) = (
+                std::env::var_os("BEDIT_TEST_IDE_STAGE_MARKER"),
+                std::env::var_os("BEDIT_TEST_IDE_STAGE_CONTINUE"),
+            ) {
+                fs::write(&marker, format!("{stage}\n"))?;
+                while !Path::new(&release).exists() {
+                    std::thread::yield_now();
+                }
+            }
+        }
+    }
+    let _ = stage;
+    Ok(())
 }
 
 fn ide_before_publication_checkpoint() -> io::Result<()> {
@@ -279,6 +337,8 @@ pub fn record_ide_noop(
                 path: path.to_owned(),
                 editor: editor.to_owned(),
                 has_diff: false,
+                has_actor: repository.actor != repository.history_owner,
+                state: IdePublicationState::Committed,
             };
             repository.ide_publications.write_noreplace(
                 &identity_name,
@@ -299,7 +359,7 @@ fn allocate_and_publish(
     let repository = Repository::open(config)?;
     let _lock = repository.lock()?;
     let number = repository.next_revision(prepared.key, prepared.leaf)?;
-    repository.publish(number, prepared)?;
+    repository.publish(number, prepared, false)?;
     Ok(number)
 }
 
@@ -542,13 +602,59 @@ impl Repository {
                 }
                 let backup_name =
                     record_name(&publication.key, &publication.leaf, publication.number, 'b');
-                let _ = self.backups.read_file(&backup_name)?;
+                match self.backups.read_file(&backup_name) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                    Err(error) => return Err(error),
+                }
                 if publication.has_diff {
                     let diff_name =
                         record_name(&publication.key, &publication.leaf, publication.number, 'd');
-                    let _ = self.edits.read_file(&diff_name)?;
+                    match self.edits.read_file(&diff_name) {
+                        Ok(_) => {}
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                        Err(error) => return Err(error),
+                    }
                 }
-                let branch = self.dirs.child_dir(&publication.key)?;
+                if publication.has_actor {
+                    let actor_name =
+                        record_name(&publication.key, &publication.leaf, publication.number, 'u');
+                    match self.actors.read_file(&actor_name) {
+                        Ok(bytes) if bytes == format!("{}\n", self.actor).as_bytes() => {}
+                        Ok(_) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "IDE publication actor record does not match runtime identity",
+                            ))
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                        Err(error) => return Err(error),
+                    }
+                }
+                let branch = match self.dirs.child_dir(&publication.key) {
+                    Ok(branch) => branch,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                    Err(error) => return Err(error),
+                };
+                let expected_branch = format!(
+                    "{}\n",
+                    publication
+                        .path
+                        .parent()
+                        .unwrap_or(Path::new("/"))
+                        .display()
+                );
+                match branch.read_file(".branch") {
+                    Ok(bytes) if bytes == expected_branch.as_bytes() => {}
+                    Ok(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "IDE publication branch record has unexpected content",
+                        ))
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                    Err(error) => return Err(error),
+                }
                 let kinds: &[char] = if publication.has_diff {
                     &['a', 'b', 'd']
                 } else {
@@ -557,13 +663,57 @@ impl Repository {
                 for kind in kinds {
                     let link =
                         format!("{}::_::{}::_::{kind}", publication.leaf, publication.number);
-                    let _ = branch.read_link(&link)?;
+                    let expected = match kind {
+                        'a' => self.paths.access.join(record_name(
+                            &publication.key,
+                            &publication.leaf,
+                            publication.number,
+                            'a',
+                        )),
+                        'b' => self.paths.backups.join(record_name(
+                            &publication.key,
+                            &publication.leaf,
+                            publication.number,
+                            'b',
+                        )),
+                        'd' => self.paths.edits.join(record_name(
+                            &publication.key,
+                            &publication.leaf,
+                            publication.number,
+                            'd',
+                        )),
+                        _ => unreachable!(),
+                    };
+                    match branch.read_link(&link) {
+                        Ok(target) if target == expected => {}
+                        Ok(_) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "IDE publication index link has an unexpected target",
+                            ))
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                        Err(error) => return Err(error),
+                    }
                 }
                 Ok(true)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    fn write_ide_publication(
+        &self,
+        identity_name: &str,
+        publication: &IdePublication,
+    ) -> io::Result<()> {
+        self.ide_publications.write_replace(
+            identity_name,
+            &staging_name("ide-publication-state"),
+            &serde_json::to_vec(publication).map_err(io::Error::other)?,
+            0o600,
+        )
     }
 
     fn remove_partial_revision(&self, publication: &IdePublication) -> io::Result<()> {
@@ -597,7 +747,12 @@ impl Repository {
         Ok(())
     }
 
-    fn publish(&self, number: u64, prepared: &PreparedRevision<'_>) -> io::Result<()> {
+    fn publish(
+        &self,
+        number: u64,
+        prepared: &PreparedRevision<'_>,
+        ide_faults: bool,
+    ) -> io::Result<()> {
         let PreparedRevision {
             full,
             key,
@@ -627,10 +782,16 @@ impl Repository {
                 0o600,
             )?;
             created.push((&self.backups, backup_name.clone()));
+            if ide_faults {
+                ide_stage_checkpoint("after-backup")?;
+            }
             if let Some(bytes) = payload.diff {
                 self.edits
                     .write_noreplace(&diff_name, &staging_name("diff"), bytes, 0o600)?;
                 created.push((&self.edits, diff_name.clone()));
+                if ide_faults {
+                    ide_stage_checkpoint("after-diff")?;
+                }
             }
             let stamp = timestamp(*epoch);
             self.access.write_noreplace(
@@ -640,6 +801,9 @@ impl Repository {
                 0o600,
             )?;
             created.push((&self.access, access_name.clone()));
+            if ide_faults {
+                ide_stage_checkpoint("after-access")?;
+            }
             if self.actor != self.history_owner {
                 self.actors.write_noreplace(
                     &actor_name,
@@ -648,6 +812,9 @@ impl Repository {
                     0o600,
                 )?;
                 created.push((&self.actors, actor_name));
+                if ide_faults {
+                    ide_stage_checkpoint("after-actor")?;
+                }
             }
             publish_index_link(
                 &branch,
@@ -656,6 +823,9 @@ impl Repository {
                 'b',
                 &self.paths.backups.join(&backup_name),
             )?;
+            if ide_faults {
+                ide_stage_checkpoint("after-link-backup")?;
+            }
             if payload.diff.is_some() {
                 publish_index_link(
                     &branch,
@@ -664,6 +834,9 @@ impl Repository {
                     'd',
                     &self.paths.edits.join(&diff_name),
                 )?;
+                if ide_faults {
+                    ide_stage_checkpoint("after-link-diff")?;
+                }
             }
             publish_index_link(
                 &branch,
@@ -672,6 +845,9 @@ impl Repository {
                 'a',
                 &self.paths.access.join(&access_name),
             )?;
+            if ide_faults {
+                ide_stage_checkpoint("after-link-access")?;
+            }
             Ok(())
         })();
         if result.is_err() {

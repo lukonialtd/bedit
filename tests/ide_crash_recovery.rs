@@ -129,8 +129,285 @@ fn retry_and_count(root: &Path, path: &Path, save_id: &str) -> Value {
     let history = agent.call("history", "history", json!({"path":path}));
     assert_eq!(history["result"].as_array().unwrap().len(), 1);
     assert_eq!(history["result"][0]["revision"], 1);
+    assert_eq!(fs::read_dir(root.join("repo/access")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(root.join("repo/backups")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(root.join("repo/edits")).unwrap().count(), 1);
+    let key = root
+        .join("work")
+        .to_string_lossy()
+        .trim_start_matches('/')
+        .replace('/', "_");
+    assert_eq!(
+        fs::read_dir(root.join("repo/dirs").join(key))
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_name() != ".branch")
+            .count(),
+        3
+    );
     agent.kill();
     retry
+}
+
+#[test]
+fn every_durable_publication_stage_recovers_exactly_once() {
+    for stage in [
+        "before-reservation",
+        "after-reservation",
+        "after-publishing",
+        "after-backup",
+        "after-diff",
+        "after-access",
+        "after-link-backup",
+        "after-link-diff",
+        "after-link-access",
+        "after-revision",
+        "after-committed",
+    ] {
+        let root = fixture(stage);
+        let path = root.join("work/file.txt");
+        fs::write(&path, b"one\n").unwrap();
+        let marker = root.join("stage.marker");
+        let release = root.join("stage.continue");
+        let stage_path = Path::new(stage);
+        let mut agent = Agent::start(
+            &root,
+            &[
+                ("BEDIT_TEST_IDE_STAGE", stage_path),
+                ("BEDIT_TEST_IDE_STAGE_MARKER", &marker),
+                ("BEDIT_TEST_IDE_STAGE_CONTINUE", &release),
+            ],
+        );
+        agent.negotiate();
+        assert_eq!(
+            agent.call(
+                "track",
+                "track_existing",
+                json!({"path":path,"content":content(b"zero\n")})
+            )["ok"],
+            true
+        );
+        assert_eq!(
+            agent.call(
+                "prepare",
+                "prepare_save",
+                json!({"path":path,"content":content(b"zero\n")})
+            )["ok"],
+            true
+        );
+        agent.send(
+            "save",
+            "successful_save",
+            json!({"path":path,"save_id":format!("stage-{stage}"),"content":content(b"one\n")}),
+        );
+        wait_for(&marker);
+        agent.kill();
+        assert_eq!(
+            retry_and_count(&root, &path, &format!("stage-{stage}"))["result"]["revision"],
+            1,
+            "stage {stage}"
+        );
+        assert_eq!(
+            retry_and_count(&root, &path, &format!("stage-{stage}"))["result"]["revision"],
+            1,
+            "second replay at {stage}"
+        );
+        eprintln!("stage {stage}: revisions [1]");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn changed_preimage_after_reservation_conflicts_without_publication() {
+    let root = fixture("changed-preimage");
+    let path = root.join("work/file.txt");
+    fs::write(&path, b"one\n").unwrap();
+    let marker = root.join("stage.marker");
+    let release = root.join("stage.continue");
+    let mut agent = Agent::start(
+        &root,
+        &[
+            ("BEDIT_TEST_IDE_STAGE", Path::new("after-reservation")),
+            ("BEDIT_TEST_IDE_STAGE_MARKER", &marker),
+            ("BEDIT_TEST_IDE_STAGE_CONTINUE", &release),
+        ],
+    );
+    agent.negotiate();
+    assert_eq!(
+        agent.call(
+            "track",
+            "track_existing",
+            json!({"path":path,"content":content(b"zero\n")})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        agent.call(
+            "prepare",
+            "prepare_save",
+            json!({"path":path,"content":content(b"zero\n")})
+        )["ok"],
+        true
+    );
+    agent.send(
+        "save",
+        "successful_save",
+        json!({"path":path,"save_id":"changed-preimage","content":content(b"one\n")}),
+    );
+    wait_for(&marker);
+    agent.kill();
+
+    let mut retry = Agent::start(&root, &[]);
+    retry.negotiate();
+    assert_eq!(
+        retry.call(
+            "track2",
+            "track_existing",
+            json!({"path":path,"content":content(b"wrong\n")})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        retry.call(
+            "prepare2",
+            "prepare_save",
+            json!({"path":path,"content":content(b"wrong\n")})
+        )["ok"],
+        true
+    );
+    let conflict = retry.call(
+        "retry",
+        "successful_save",
+        json!({"path":path,"save_id":"changed-preimage","content":content(b"one\n")}),
+    );
+    assert_eq!(conflict["error"]["code"], "save_id_conflict");
+    assert_eq!(
+        retry.call("history", "history", json!({"path":path}))["result"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    retry.kill();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn ordinary_stage_failure_is_recoverable() {
+    let root = fixture("ordinary-failure");
+    let path = root.join("work/file.txt");
+    fs::write(&path, b"one\n").unwrap();
+    let mut agent = Agent::start(
+        &root,
+        &[("BEDIT_TEST_IDE_FAIL_STAGE", Path::new("after-access"))],
+    );
+    agent.negotiate();
+    assert_eq!(
+        agent.call(
+            "track",
+            "track_existing",
+            json!({"path":path,"content":content(b"zero\n")})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        agent.call(
+            "prepare",
+            "prepare_save",
+            json!({"path":path,"content":content(b"zero\n")})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        agent.call(
+            "save",
+            "successful_save",
+            json!({"path":path,"save_id":"ordinary-failure","content":content(b"one\n")})
+        )["error"]["code"],
+        "publication_failed"
+    );
+    agent.kill();
+    assert_eq!(
+        retry_and_count(&root, &path, "ordinary-failure")["result"]["revision"],
+        1
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn second_process_recovers_in_progress_identity_after_owner_dies() {
+    let root = fixture("concurrent-recovery");
+    let path = root.join("work/file.txt");
+    fs::write(&path, b"one\n").unwrap();
+    let marker = root.join("stage.marker");
+    let release = root.join("stage.continue");
+    let mut owner = Agent::start(
+        &root,
+        &[
+            ("BEDIT_TEST_IDE_STAGE", Path::new("after-reservation")),
+            ("BEDIT_TEST_IDE_STAGE_MARKER", &marker),
+            ("BEDIT_TEST_IDE_STAGE_CONTINUE", &release),
+        ],
+    );
+    owner.negotiate();
+    assert_eq!(
+        owner.call(
+            "track",
+            "track_existing",
+            json!({"path":path,"content":content(b"zero\n")})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        owner.call(
+            "prepare",
+            "prepare_save",
+            json!({"path":path,"content":content(b"zero\n")})
+        )["ok"],
+        true
+    );
+    owner.send(
+        "save",
+        "successful_save",
+        json!({"path":path,"save_id":"concurrent-recovery","content":content(b"one\n")}),
+    );
+    wait_for(&marker);
+
+    let mut recovery = Agent::start(&root, &[]);
+    recovery.negotiate();
+    assert_eq!(
+        recovery.call(
+            "track2",
+            "track_existing",
+            json!({"path":path,"content":content(b"zero\n")})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        recovery.call(
+            "prepare2",
+            "prepare_save",
+            json!({"path":path,"content":content(b"zero\n")})
+        )["ok"],
+        true
+    );
+    recovery.send(
+        "retry",
+        "successful_save",
+        json!({"path":path,"save_id":"concurrent-recovery","content":content(b"one\n")}),
+    );
+    owner.kill();
+    let result = recovery.response();
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["result"]["revision"], 1);
+    assert_eq!(
+        recovery.call("history", "history", json!({"path":path}))["result"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    recovery.kill();
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

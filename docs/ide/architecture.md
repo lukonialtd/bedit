@@ -58,9 +58,17 @@ memory across integration-process replacement and are retried after retracking.
 
 Changed saves reserve an opaque identity and revision number in the additive
 trusted `ide-publications` child while holding the existing publication lock.
-Restart recovery returns an already-complete revision or repairs the same
-reserved slot. Existing access, backup, diff, tag, actor, and directory records
-remain unchanged.
+The durable `reserved -> publishing -> committed` state is atomically replaced,
+and its fingerprint binds both immutable preimage and saved bytes. Restart
+recovery proves every required revision artifact and index link; it returns the
+complete revision or removes partial artifacts from only that reserved slot and
+republishes the same number. Existing access, backup, diff, tag, actor, and
+directory records remain unchanged.
+
+The controller records each successful-save event in its pending replay set
+before the per-path queue can be invalidated. Integration replacement therefore
+replays every captured save in order, including saves queued behind an unknown-
+outcome publication.
 
 New-file safety requires `onWillCreateFiles` to register `track_new` while the
 destination is absent. `onDidCreateFiles` is too late and is observational

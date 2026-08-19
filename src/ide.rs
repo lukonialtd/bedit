@@ -297,25 +297,11 @@ impl Session {
                 )
             }
         };
-        let save_fingerprint = serde_json::to_string(&json!({
+        let save_request_fingerprint = serde_json::to_string(&json!({
             "method": request.method,
             "params": request.params
         }))
         .unwrap_or_default();
-        if let Some(cached) = self.saves.get(save_id) {
-            let mut response = if cached.fingerprint == save_fingerprint {
-                cached.response.clone()
-            } else {
-                failure(
-                    &request.id,
-                    "save_id_conflict",
-                    "save id was reused with different content",
-                    false,
-                )
-            };
-            response.id.clone_from(&request.id);
-            return response;
-        }
         let path = match path_param(&request.params, "path", true) {
             Ok(path) => path,
             Err(error) => return error.with_id(&request.id),
@@ -340,6 +326,25 @@ impl Session {
                 false,
             );
         };
+        let save_fingerprint = serde_json::to_string(&json!({
+            "save": save_request_fingerprint,
+            "preimage": base64::engine::general_purpose::STANDARD.encode(&prepared_baseline)
+        }))
+        .unwrap_or_default();
+        if let Some(cached) = self.saves.get(save_id) {
+            let mut response = if cached.fingerprint == save_fingerprint {
+                cached.response.clone()
+            } else {
+                failure(
+                    &request.id,
+                    "save_id_conflict",
+                    "save id was reused with different content",
+                    false,
+                )
+            };
+            response.id.clone_from(&request.id);
+            return response;
+        }
         let client = self.client.as_deref().expect("negotiated client");
         let response = if current == prepared_baseline {
             let durable_identity = format!("{client}\0{save_id}");
@@ -770,18 +775,30 @@ mod tests {
         if method == "successful_save" {
             let path = path_param(&params, "path", true).unwrap();
             let baseline = session.tracks.get(&path).unwrap().baseline.clone();
-            let preparation = json!({
-                "v":1,
-                "id":format!("prepare-{id}-{}", session.requests.len()),
-                "method":"prepare_save",
-                "params":{"path":path,"content":{
-                    "encoding":"base64",
-                    "data":base64::engine::general_purpose::STANDARD.encode(baseline)
-                }}
-            });
-            assert!(session.handle_line(&preparation.to_string()).ok);
+            return call_save_with_preimage(session, id, params, &baseline);
         }
         session.handle_line(&json!({"v":1,"id":id,"method":method,"params":params}).to_string())
+    }
+    fn call_save_with_preimage(
+        session: &mut Session,
+        id: &str,
+        params: Value,
+        preimage: &[u8],
+    ) -> Response {
+        let path = path_param(&params, "path", true).unwrap();
+        let preparation = json!({
+            "v":1,
+            "id":format!("prepare-{id}-{}", session.requests.len()),
+            "method":"prepare_save",
+            "params":{"path":path,"content":{
+                "encoding":"base64",
+                "data":base64::engine::general_purpose::STANDARD.encode(preimage)
+            }}
+        });
+        assert!(session.handle_line(&preparation.to_string()).ok);
+        session.handle_line(
+            &json!({"v":1,"id":id,"method":"successful_save","params":params}).to_string(),
+        )
     }
     fn hello(session: &mut Session) {
         assert!(
@@ -849,11 +866,11 @@ mod tests {
             first
         );
         assert_eq!(
-            call(
+            call_save_with_preimage(
                 &mut session,
                 "save-retry-new-request",
-                "successful_save",
-                saved(&path, "save-1", b"two\n")
+                saved(&path, "save-1", b"two\n"),
+                b"one\n",
             )
             .result,
             first.result

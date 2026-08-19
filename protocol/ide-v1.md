@@ -54,4 +54,9 @@ the committed baseline; `successful_save` without a preparation fails closed.
 Durable reservations use the additive trusted `ide-publications` repository
 child. Existing revision discovery and four-field access records are unchanged.
 A reservation fixes its revision number under the existing publication lock;
-recovery returns the complete revision or repairs that same reserved slot.
+the durable record advances through `reserved`, `publishing`, and `committed`
+using atomic trusted-file replacement. The fingerprint binds both prepared
+preimage and post-save bytes. On every replay Bedit proves the access, backup,
+optional diff/actor, branch, and index-link artifacts. Missing artifacts are a
+recoverable partial transaction: Bedit removes only that reserved slot and
+republishes it exactly once. Mismatched artifacts fail closed as corruption.
