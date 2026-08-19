@@ -502,6 +502,87 @@ fn kill_after_publication_before_ack_replays_exact_revision_once() {
 }
 
 #[test]
+fn restore_kill_after_commit_before_ack_replays_without_duplicate_mutation() {
+    let root = fixture("restore-after-commit");
+    let path = root.join("work/file.txt");
+    fs::write(&path, b"zero\n").unwrap();
+    let mut setup = Agent::start(&root, &[]);
+    setup.negotiate();
+    assert_eq!(
+        setup.call(
+            "track",
+            "track_existing",
+            json!({"path":path,"content":content(b"zero\n")})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        setup.call(
+            "prepare",
+            "prepare_save",
+            json!({"path":path,"content":content(b"zero\n")})
+        )["ok"],
+        true
+    );
+    fs::write(&path, b"one\n").unwrap();
+    assert_eq!(
+        setup.call(
+            "save",
+            "successful_save",
+            json!({"path":path,"save_id":"initial","content":content(b"one\n")})
+        )["ok"],
+        true
+    );
+    setup.kill();
+    fs::write(&path, b"outside\n").unwrap();
+
+    let marker = root.join("restore.marker");
+    let release = root.join("restore.continue");
+    let hooks = [
+        ("BEDIT_TEST_IDE_AFTER_PUBLICATION_MARKER", marker.as_path()),
+        (
+            "BEDIT_TEST_IDE_AFTER_PUBLICATION_CONTINUE",
+            release.as_path(),
+        ),
+    ];
+    let mut first = Agent::start(&root, &hooks);
+    first.negotiate();
+    let params = json!({"path":path,"revision":1,"restore_id":"durable-restore","content":content(b"outside\n")});
+    first.send("restore", "restore", params.clone());
+    wait_for(&marker);
+    first.kill();
+
+    let mut retry = Agent::start(&root, &[]);
+    retry.negotiate();
+    let response = retry.call("retry", "restore", params);
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["result"]["state"], "recovered");
+    assert_eq!(fs::read(&path).unwrap(), b"one\n");
+    let history = retry.call("history", "history", json!({"path":path}));
+    assert_eq!(history["result"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        history["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["editor"] == "sync")
+            .count(),
+        1
+    );
+    assert_eq!(
+        history["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["editor"] == "vscode-restore")
+            .count(),
+        1
+    );
+    retry.kill();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn real_cli_and_ide_processes_publish_unique_complete_revisions() {
     let root = fixture("cli-ide-concurrent");
     let path = root.join("work/file.txt");

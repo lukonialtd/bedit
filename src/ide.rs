@@ -780,10 +780,11 @@ pub fn run_stdio<R: BufRead, W: Write>(
 ) -> io::Result<()> {
     for line in reader.lines() {
         let line = line?;
-        let successful_save = serde_json::from_str::<Request>(&line)
-            .is_ok_and(|request| request.method == "successful_save");
+        let durable_mutation = serde_json::from_str::<Request>(&line).is_ok_and(|request| {
+            request.method == "successful_save" || request.method == "restore"
+        });
         let response = session.handle_line(&line);
-        if successful_save && response.ok {
+        if durable_mutation && response.ok {
             after_publication_before_ack_checkpoint()?;
         }
         serde_json::to_writer(&mut writer, &response)?;
