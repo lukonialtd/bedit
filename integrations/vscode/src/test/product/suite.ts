@@ -39,7 +39,9 @@ export async function run(): Promise<void> {
   }
   assert.deepEqual((await api.historyRecords()).map(row=>[row.revision,row.editor]), [[3,'vi'],[2,'vscode'],[1,'vi']]);
   await api.openRevision(1); assert.equal(vscode.window.activeTextEditor?.document.uri.scheme,'bedit-history'); assert.equal(vscode.window.activeTextEditor?.document.isDirty,false); assert.match(vscode.window.activeTextEditor?.document.getText() ?? '',/cli-one/);
+  await vscode.window.showTextDocument(document); await api.historyRecords();
   await api.showDiff(2); assert.ok(vscode.window.tabGroups.activeTabGroup.activeTab?.label.includes('↔'));
+  await vscode.window.showTextDocument(document); await api.historyRecords();
   await api.restoreRevision(1); assert.equal(readFileSync(path,'utf8'),'cli-one\n');
   assert.deepEqual(editors(home),['vi','vscode','vi','vscode-restore']);
   await vscode.commands.executeCommand('workbench.action.closeActiveEditor');

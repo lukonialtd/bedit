@@ -3,6 +3,7 @@
 !dist-out/discovery.js
 !dist-out/extension.js
 !dist-out/history.js
+!dist-out/historyModel.js
 !dist-out/protocol.js
 !package.json
 !README.md
